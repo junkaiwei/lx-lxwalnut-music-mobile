@@ -74,6 +74,32 @@ npm run pack:android:debug   # debug APK，包名带 .dev 后缀，可与正式�
 npm run pack                 # release APK
 ```
 
+### 自定义 Android 包名
+
+打包默认值在 `android/build-identity.json`：Release 应用 ID 为
+`com.apple.android.music`，Debug 保留 `.dev` 后缀。Java/Kotlin 源码的
+namespace 不变；FileProvider、桌面小组件动作均从实际应用 ID 派生。
+默认 deeplink 协议是 `lxmusic`，Manifest、应用快捷方式和 JS 共用同一配置。
+
+可通过 `APP_PACKAGE_NAME` / `APP_DEEP_LINK_SCHEME` 环境变量覆盖；
+直接调用 Gradle 时也支持同名 `-P` 参数（优先于环境变量）。
+
+```bash
+# 已连接 Android 设备：使用自定义应用 ID 编译、安装并启动 debug 版本
+APP_PACKAGE_NAME=io.example.music APP_DEEP_LINK_SCHEME=examplemusic npm run dev
+
+# 只打 Debug APK（不需要 Release 签名）
+cd android
+bash ./gradlew :app:assembleDebug -PAPP_PACKAGE_NAME=io.example.music -PAPP_DEEP_LINK_SCHEME=examplemusic
+```
+
+在 GitHub Actions 选择 **Build packet-name APKs**；推送到
+`build/packet-name` 会以默认配置构建。若此工作流也存在于仓库默认分支，手动触发可填写包名与 deeplink 协议。
+流水线复用 `SIGN_KEYSTORE_BASE64`、`SIGN_STORE_PASSWORD`、`SIGN_KEY_ALIAS`、
+`SIGN_KEY_PASSWORD`，验证 APK 的实际包名和签名后上传到该次运行的 Artifacts。
+同应用 ID 但签名不同的 APK 无法覆盖安装，请勿卸载已有应用来做日常验证；
+可以换一个应用 ID 或使用带 `.dev` 后缀的 Debug 版。
+
 ### 项目结构
 
 ```text

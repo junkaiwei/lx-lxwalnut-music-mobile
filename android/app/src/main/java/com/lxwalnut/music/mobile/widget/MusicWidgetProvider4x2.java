@@ -23,6 +23,7 @@ import android.os.Process;
 import android.util.Log;
 import android.widget.RemoteViews;
 
+import com.lxwalnut.music.mobile.BuildConfig;
 import com.lxwalnut.music.mobile.R;
 
 import java.io.InputStream;
@@ -34,15 +35,17 @@ import java.util.concurrent.Executors;
 public class MusicWidgetProvider4x2 extends AppWidgetProvider {
 
     private static final String TAG = "MusicWidget4x2";
-    public static final String ACTION_PLAY_PAUSE = "com.lxwalnut.music.mobile.widget.PLAY_PAUSE";
-    public static final String ACTION_PREV = "com.lxwalnut.music.mobile.widget.PREV";
-    public static final String ACTION_NEXT = "com.lxwalnut.music.mobile.widget.NEXT";
-    public static final String ACTION_UPDATE_WIDGET = "com.lxwalnut.music.mobile.widget.UPDATE";
+    private static final String ACTION_PREFIX = BuildConfig.APPLICATION_ID + ".widget.";
+
+    public static final String ACTION_PLAY_PAUSE = ACTION_PREFIX + "PLAY_PAUSE";
+    public static final String ACTION_PREV = ACTION_PREFIX + "PREV";
+    public static final String ACTION_NEXT = ACTION_PREFIX + "NEXT";
+    public static final String ACTION_UPDATE_WIDGET = ACTION_PREFIX + "UPDATE";
 
     // Internal actions to forward to JS to avoid loop
-    public static final String INTERNAL_ACTION_PLAY_PAUSE = "com.lxwalnut.music.mobile.widget.INTERNAL_PLAY_PAUSE";
-    public static final String INTERNAL_ACTION_PREV = "com.lxwalnut.music.mobile.widget.INTERNAL_PREV";
-    public static final String INTERNAL_ACTION_NEXT = "com.lxwalnut.music.mobile.widget.INTERNAL_NEXT";
+    public static final String INTERNAL_ACTION_PLAY_PAUSE = ACTION_PREFIX + "INTERNAL_PLAY_PAUSE";
+    public static final String INTERNAL_ACTION_PREV = ACTION_PREFIX + "INTERNAL_PREV";
+    public static final String INTERNAL_ACTION_NEXT = ACTION_PREFIX + "INTERNAL_NEXT";
 
     private static final String PREFS_NAME = "MusicWidget4x2Prefs";
     private static final String KEY_TITLE = "widget_title";
@@ -87,7 +90,7 @@ public class MusicWidgetProvider4x2 extends AppWidgetProvider {
                     break;
                 }
                 // Forward the action to the music service via INTERNAL broadcast
-                String internalAction = action.replace("widget.", "widget.INTERNAL_");
+                String internalAction = ACTION_PREFIX + "INTERNAL_" + action.substring(ACTION_PREFIX.length());
                 Intent serviceIntent = new Intent(internalAction);
                 serviceIntent.setPackage(context.getPackageName());
                 context.sendBroadcast(serviceIntent);

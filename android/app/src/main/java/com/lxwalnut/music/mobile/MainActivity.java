@@ -198,10 +198,10 @@ public class MainActivity extends NavigationActivity {
         ShortcutManager shortcutManager = getSystemService(ShortcutManager.class);
         if (shortcutManager == null) return;
 
-        Intent recognitionIntent = new Intent(Intent.ACTION_VIEW, android.net.Uri.parse("lxmusic://recognition"), this, MainActivity.class);
+        Intent recognitionIntent = new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(getString(R.string.shortcut_recognition_uri)), this, MainActivity.class);
         recognitionIntent.putExtra("shortcut_id", "recognition");
 
-        Intent settingIntent = new Intent(Intent.ACTION_VIEW, android.net.Uri.parse("lxmusic://nav?target=setting"), this, MainActivity.class);
+        Intent settingIntent = new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(getString(R.string.shortcut_setting_uri)), this, MainActivity.class);
         settingIntent.putExtra("shortcut_id", "setting");
 
         ShortcutInfo recognitionShortcut = new ShortcutInfo.Builder(this, "recognition")
