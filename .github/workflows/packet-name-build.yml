@@ -54,6 +54,7 @@ jobs:
           bash ./gradlew :app:assembleRelease --no-daemon
           printf 'APP_PACKAGE_NAME=%s\n' "$APP_PACKAGE_NAME" >> "$GITHUB_ENV"
       - name: Verify APK package and certificate
+        shell: bash
         env:
           STORE_PASS: ${{ secrets.SIGN_STORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.SIGN_KEY_ALIAS }}
@@ -67,8 +68,10 @@ jobs:
           test "${#apks[@]}" -gt 0
           for apk in "${apks[@]}"; do
             "$tools/aapt" dump badging "$apk" | grep -F "package: name='$APP_PACKAGE_NAME'"
-            actual="$("$tools/apksigner" verify --print-certs "$apk" \
-              | awk '/^Signer #[0-9]+ certificate SHA-256 digest: / { print tolower($NF) }')"
+            "$tools/apksigner" verify --print-certs-pem "$apk" > "$RUNNER_TEMP/apk.pem"
+            openssl x509 -in "$RUNNER_TEMP/apk.pem" -outform DER -out "$RUNNER_TEMP/apk.der"
+            actual="$(sha256sum "$RUNNER_TEMP/apk.der" | awk '{print $1}')"
+            printf 'APK: %s\nExpected SHA-256: %s\nActual SHA-256: %s\n' "$apk" "$expected" "$actual"
             test "$actual" = "$expected"
           done
       - name: Upload APKs
@@ -79,4 +82,4 @@ jobs:
           if-no-files-found: error
       - name: Remove temporary signing material
         if: always()
-        run: rm -f -- "$RUNNER_TEMP/app-release.jks" "$RUNNER_TEMP/key.der"
+        run: rm -f -- "$RUNNER_TEMP/app-release.jks" "$RUNNER_TEMP/key.der" "$RUNNER_TEMP/apk.pem" "$RUNNER_TEMP/apk.der"
