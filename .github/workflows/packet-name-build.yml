@@ -27,8 +27,6 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
-      - name: Install Android SDK components
-        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;26.1.10909125'
       - name: Restore signing key
         env:
           KEYSTORE_B64: ${{ secrets.SIGN_KEYSTORE_BASE64 }}
@@ -60,7 +58,7 @@ jobs:
           STORE_PASS: ${{ secrets.SIGN_STORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.SIGN_KEY_ALIAS }}
         run: |
-          tools="$ANDROID_HOME/build-tools/35.0.0"
+          tools="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n1)"
           keytool -exportcert -keystore "$RUNNER_TEMP/app-release.jks" \
             -storepass:env STORE_PASS -alias "$KEY_ALIAS" -file "$RUNNER_TEMP/key.der"
           expected="$(sha256sum "$RUNNER_TEMP/key.der" | awk '{print $1}')"
