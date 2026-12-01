@@ -20,7 +20,7 @@ env:
 
 jobs:
   android:
-    name: Android fixed-signing build
+    name: Android build
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -75,9 +75,10 @@ jobs:
             test "$actual" = "$expected"
           done
       - name: Upload APKs
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
-          name: packet-name-${{ env.APP_PACKAGE_NAME }}
+          archive: false
+          name: ${{ env.APP_PACKAGE_NAME }}
           path: android/app/build/outputs/apk/release/*.apk
           if-no-files-found: error
       - name: Remove temporary signing material
