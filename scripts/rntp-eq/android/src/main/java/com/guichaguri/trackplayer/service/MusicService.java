@@ -55,6 +55,11 @@ public class MusicService extends MediaBrowserService {
     private boolean controlStartup;
     private boolean destroying;
     private static boolean running;
+    private static Runnable playbackStoppedListener;
+
+    public static void setPlaybackStoppedListener(Runnable listener) {
+        playbackStoppedListener = listener;
+    }
 
     public static boolean isRunning() {
         return running;
@@ -83,7 +88,9 @@ public class MusicService extends MediaBrowserService {
         sessionStartRequested = false;
         controlStartup = false;
         started = false;
+        boolean wasRunning = running;
         running = false;
+        if (wasRunning && playbackStoppedListener != null) playbackStoppedListener.run();
 
         stopService(new Intent(this, TrackPlayerHeadlessService.class));
         if (handler != null) handler.removeCallbacksAndMessages(null);
