@@ -55,7 +55,6 @@ import java.util.List;
 public class MetadataManager {
 
     private final MusicService service;
-    private final MusicManager manager;
     private final MediaSessionCompat session;
 
     private int ratingType = RatingCompat.RATING_NONE;
@@ -74,7 +73,6 @@ public class MetadataManager {
     @SuppressLint("UnspecifiedImmutableFlag")
     public MetadataManager(MusicService service, MusicManager manager) {
         this.service = service;
-        this.manager = manager;
 
         String channel = Utils.getNotificationChannel(service);
         this.builder = new NotificationCompat.Builder(service, channel);
@@ -144,7 +142,7 @@ public class MetadataManager {
 
     private void writeSessionMetadata(MediaMetadataCompat metadata) {
         session.setMetadata(metadata);
-        android.util.Log.i("LXMediaMetadata", "variant=A stage=session hasDuration="
+        android.util.Log.i("LXMediaMetadata", "variant=B stage=session hasDuration="
                 + (metadata != null && metadata.containsKey(METADATA_KEY_DURATION))
                 + " durationMs=" + (metadata == null ? 0 : metadata.getLong(METADATA_KEY_DURATION)));
     }
@@ -256,25 +254,30 @@ public class MetadataManager {
      * @param bitmap The new artwork
      */
     protected void updateArtwork(Bitmap bitmap) {
-        Track track = manager.getPlayback().getCurrentTrack();
-        if(track == null) return;
-
-        MediaMetadataCompat.Builder metadata = track.toMediaMetadata();
-
-        metadata.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, bitmap);
+        if (prevMetadata == null) return;
+        prevArtResource = bitmap;
+        prevMetadata.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, bitmap);
         builder.setLargeIcon(bitmap);
-
-        writeSessionMetadata(metadata.build());
+        publishMetadata();
         updateNotification();
     }
 
-    /**
-     * Updates the current track
-     * @param track The new track
-     */
     public void updateMetadata(ExoPlayback playback, TrackMetadata track, boolean isPlaying) {
-        MediaMetadataCompat.Builder metadata = track.toMediaMetadata();
-        prevMetadata = metadata;
+        updateMetadata(playback, track, isPlaying, track.title, track.artist, track.album);
+    }
+
+    public void updateMetadata(ExoPlayback playback, TrackMetadata track, boolean isPlaying,
+                               String notificationTitle, String notificationText, String notificationAlbum) {
+        prevMetadata = track.toMediaMetadata();
+        prevMetadata.putString(METADATA_KEY_DISPLAY_TITLE, track.title);
+        prevMetadata.putString(METADATA_KEY_DISPLAY_SUBTITLE, track.artist);
+        if (track.artwork != null) {
+            prevMetadata.putString(METADATA_KEY_ALBUM_ART_URI, track.artwork.toString());
+        }
+        Track current = playback.getCurrentTrack();
+        if (current != null) {
+            prevMetadata.putString(METADATA_KEY_MEDIA_ID, current.originalItem.getString("musicId"));
+        }
 
         RequestManager rm = Glide.with(service.getApplicationContext());
         if(artworkTarget != null) rm.clear(artworkTarget);
@@ -283,7 +286,7 @@ public class MetadataManager {
             prevArtwork = null;
             builder.setLargeIcon((Bitmap) null);
         } else if (track.artwork.equals(prevArtwork) && prevArtResource != null) {
-            metadata.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, prevArtResource);
+            prevMetadata.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, prevArtResource);
             builder.setLargeIcon(prevArtResource);
         } else {
             prevArtwork = track.artwork;
@@ -296,13 +299,8 @@ public class MetadataManager {
                 .into(new CustomTarget<Bitmap>() {
                     @Override
                     public void onResourceReady(@NonNull Bitmap resource, Transition<? super Bitmap> transition) {
-                        prevArtResource = resource;
-
-                        metadata.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, resource);
-                        builder.setLargeIcon(resource);
-
-                        writeSessionMetadata(metadata.build());
-                        updateNotification();
+                        if (!track.artwork.equals(prevArtwork)) return;
+                        updateArtwork(resource);
                         artworkTarget = null;
                     }
 
@@ -311,31 +309,28 @@ public class MetadataManager {
                 });
         }
 
-        builder.setContentTitle(track.title);
-        builder.setContentText(track.artist);
-        builder.setSubText(track.album);
+        builder.setContentTitle(notificationTitle);
+        builder.setContentText(notificationText);
+        builder.setSubText(notificationAlbum);
 
-        writeSessionMetadata(metadata.build());
-
-        updatePlayback(isPlaying);
-        updatePlaybackState(playback);
-        updateNotification();
+        updatePlayback(playback, isPlaying);
     }
 
     public void updateNowPlayingTitles(ExoPlayback playback, long duration, String title, String artist, String album) {
-      MediaMetadataCompat.Builder metadata = new MediaMetadataCompat.Builder();
-      metadata.putString(METADATA_KEY_TITLE, title);
-      metadata.putString(METADATA_KEY_ARTIST, artist);
-      metadata.putString(METADATA_KEY_ALBUM, album);
-      if (prevArtwork != null) {
-        metadata.putString(METADATA_KEY_ALBUM_ART_URI, prevArtwork.toString());
-      }
-      if (prevArtResource != null) {
-        metadata.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, prevArtResource);
-      }
-      metadata.putLong(METADATA_KEY_DURATION, duration);
-      writeSessionMetadata(metadata.build());
-      updatePlaybackState(playback);
+        if (prevMetadata == null) return;
+        // Bluetooth lyrics may change the legacy title; keep the display fields stable.
+        prevMetadata.putString(METADATA_KEY_TITLE, title);
+        prevMetadata.putString(METADATA_KEY_ARTIST, artist);
+        prevMetadata.putString(METADATA_KEY_ALBUM, album);
+        if (duration > 0) {
+            prevMetadata.putLong(METADATA_KEY_DURATION, duration);
+        }
+        publishMetadata();
+        updatePlaybackState(playback);
+    }
+
+    private void publishMetadata() {
+        if (prevMetadata != null) writeSessionMetadata(prevMetadata.build());
     }
 
     /**
@@ -397,8 +392,8 @@ public class MetadataManager {
 
     @SuppressLint("RestrictedApi")
     public void updatePlayback(ExoPlayback playback, boolean playing) {
-        if (prevMetadata != null) writeSessionMetadata(prevMetadata.build());
         updatePlayback(playing);
+        publishMetadata();
         updatePlaybackState(playback);
         updateNotification();
     }
@@ -436,7 +431,7 @@ public class MetadataManager {
         // Log.e(Utils.LOG, Log.getStackTraceString(new Throwable()));
         if(session.isActive()) {
             service.startForeground(1, builder.build());
-            android.util.Log.i("LXMediaMetadata", "variant=A stage=notification id=1");
+            android.util.Log.i("LXMediaMetadata", "variant=B stage=notification id=1");
         } else {
             service.stopForeground(true);
         }
