@@ -504,3 +504,86 @@ test('Bluetooth lyric updates forward JS duration only for a real track', async 
     [86000, 'Lyric', 'Artist', 'Album'],
   ])
 })
+
+test('changing songs while Playing still requests a full system metadata update', () => {
+  const appEvent = new EventEmitter()
+  const musicInfo = { id: 'song-a', name: 'Song A' }
+  const player = { musicInfo, playMusicInfo: { musicInfo }, isPlay: true }
+  const publications = []
+  load('src/core/init/player/playStatus.ts', {
+    '@/store/player/state': player,
+    '@/plugins/player': { updateMetaData: (info, playing, lyric, force) => {
+      publications.push([info.id, playing, force])
+    } },
+  }, { global: { app_event: appEvent } }).default()
+
+  appEvent.emit('play')
+  appEvent.emit('play')
+  Object.assign(musicInfo, { id: 'song-b', name: 'Song B' })
+  appEvent.emit('play')
+  appEvent.emit('play')
+  assert.deepEqual(publications, [['song-a', true, true], ['song-b', true, true]])
+})
+
+test('an old metadata request cannot publish after selection changes during duration read', async () => {
+  const duration = deferred()
+  const musicInfo = { id: 'song-a', name: 'Song A', pic: 'file:///a.jpg' }
+  const global = { lx: { playerTrackId: 'song-a__//seed__//file:///a.mp3' } }
+  const publications = []
+  const player = load('src/plugins/player/playList.ts', {
+    'react-native-track-player': {
+      getState: async () => 3, State: { Playing: 3 }, getDuration: () => duration.promise,
+      updateNowPlayingMetadata: async (info) => publications.push(info.title),
+    },
+    '@/utils/nativeModules/musicWidget': { updateWidget: asyncNoop },
+    'react-native-background-timer': { setTimeout: noop, clearTimeout: noop, setInterval: noop },
+    '@/config': {}, 'react-native-quick-base64': {}, '@/store/setting/state': {},
+    '@/store/player/state': { musicInfo }, '@/core/webdavMusic/logger': {},
+    './utils': { getPosition: async () => 17, getDuration: async () => 80, isRestoreTrackId: () => false },
+  }, { global })
+  player.delayUpdateMusicInfo(musicInfo)
+  await flush()
+  // The real store mutates this object in place before native TrackChanged arrives.
+  Object.assign(musicInfo, { id: 'song-b', name: 'Song B', pic: null })
+  duration.resolve(80)
+  await flush()
+  assert.deepEqual(publications, [])
+})
+
+test('equal-length tracks replace the session title and clear the previous cover without a pause', async () => {
+  const musicInfo = { id: 'song-a', name: 'Song A', pic: 'file:///a.jpg' }
+  const store = { musicInfo, playMusicInfo: { musicInfo }, isPlay: true }
+  const appEvent = new EventEmitter()
+  const global = { lx: { playerTrackId: 'a__//seed__//file:///a.mp3' }, app_event: appEvent }
+  let active = 0
+  const callbacks = []
+  const publications = []
+  const player = load('src/plugins/player/playList.ts', {
+    'react-native-track-player': {
+      getState: async () => 3, State: { Playing: 3 }, getDuration: async () => 80,
+      getCurrentTrack: async () => active,
+      updateNowPlayingMetadata: async ({ title, artwork, duration }) => publications.push([title, artwork, duration]),
+    },
+    '@/utils/nativeModules/musicWidget': { updateWidget: asyncNoop },
+    'react-native-background-timer': {
+      setTimeout: (fn) => { callbacks.push(fn); return callbacks.length },
+      clearTimeout: noop, setInterval: noop, clearInterval: noop,
+    },
+    '@/config': {}, 'react-native-quick-base64': {}, '@/store/setting/state': {},
+    '@/store/player/state': store, '@/core/webdavMusic/logger': {},
+    './utils': { getPosition: async () => 17, getDuration: async () => 80, isRestoreTrackId: () => false },
+  }, { global }, '\nexport const seed = (...tracks) => list.push(...tracks)')
+  player.seed({ id: global.lx.playerTrackId }, { id: 'b__//seed__//file:///b.mp3' })
+  load('src/core/init/player/playStatus.ts', {
+    '@/store/player/state': store, '@/plugins/player': player,
+  }, { global }).default()
+  appEvent.emit('play')
+  await flush()
+  for (const callback of callbacks.splice(0)) callback()
+  active = 1
+  global.lx.playerTrackId = 'b__//seed__//file:///b.mp3'
+  Object.assign(musicInfo, { id: 'song-b', name: 'Song B', pic: null })
+  appEvent.emit('play')
+  await flush()
+  assert.deepEqual(publications, [['Song A', 'file:///a.jpg', 80], ['Song B', undefined, 80]])
+})

@@ -1,7 +1,7 @@
 name: OriginOS Luna package validation
 on:
   push:
-    branches: [ci/rntp-single-media-session]
+    branches: [ci/rntp-single-media-session, ci/rntp-luna-track-metadata]
 permissions:
   contents: read
 jobs:
