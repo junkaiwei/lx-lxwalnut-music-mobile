@@ -2,7 +2,6 @@ package com.guichaguri.trackplayer.service;
 
 import android.content.Intent;
 
-import com.facebook.react.HeadlessJsTaskService;
 import com.facebook.react.bridge.Arguments;
 import com.facebook.react.bridge.WritableMap;
 import com.facebook.react.jstasks.HeadlessJsTaskConfig;
