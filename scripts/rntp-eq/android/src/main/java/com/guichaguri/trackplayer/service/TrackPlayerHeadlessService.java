@@ -12,6 +12,13 @@ import javax.annotation.Nullable;
 public final class TrackPlayerHeadlessService extends HeadlessJsTaskService {
     static final String EXTERNAL_CONTROL = "externalControl";
 
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        super.onStartCommand(intent, flags, startId);
+        // A new process has no pending playback command to replay.
+        return START_NOT_STICKY;
+    }
+
     @Nullable
     @Override
     protected HeadlessJsTaskConfig getTaskConfig(Intent intent) {
