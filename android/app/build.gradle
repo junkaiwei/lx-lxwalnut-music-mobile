@@ -176,9 +176,11 @@ android {
     buildToolsVersion rootProject.ext.buildToolsVersion
     compileSdk rootProject.ext.compileSdkVersion
 
+    testBuildType "release"
     namespace "com.lxwalnut.music.mobile"
     defaultConfig {
-        applicationId "com.lxwalnut.music.mobile"
+        applicationId "com.luna.music"
+        testInstrumentationRunner "com.lxwalnut.music.mobile.testing.MediaPlaybackSmoke"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode verCode
@@ -240,6 +242,8 @@ android {
 }
 
 dependencies {
+    // Instrumentation calls TrackPlayer's ExoPlayback directly.
+    androidTestImplementation 'androidx.media3:media3-exoplayer:1.8.0'
     // The version of react-native is set by the React Native Gradle Plugin
     implementation("com.facebook.react:react-android")
     implementation("androidx.localbroadcastmanager:localbroadcastmanager:1.1.0")
