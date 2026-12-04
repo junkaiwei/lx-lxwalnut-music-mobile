@@ -3,12 +3,11 @@ package com.lxwalnut.music.mobile.probe;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.ServiceConnection;
+import android.media.browse.MediaBrowser.MediaItem;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.service.media.MediaBrowserService;
 import android.util.Log;
-
-import androidx.media3.common.util.UnstableApi;
 
 import com.guichaguri.trackplayer.service.MusicBinder;
 import com.guichaguri.trackplayer.service.MusicService;
@@ -16,7 +15,6 @@ import com.guichaguri.trackplayer.service.MusicService;
 import java.util.Collections;
 import java.util.List;
 
-@UnstableApi
 public final class VivoCardProbeService extends MediaBrowserService {
     private static final String TAG = "LxVivoCardProbe";
     private static final String CARD_ACTION = "com.vivo.musicwidgetmix.support.service";
