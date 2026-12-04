@@ -319,15 +319,23 @@ public class MetadataManager {
         prevMetadata.putString(METADATA_KEY_TITLE, title);
         prevMetadata.putString(METADATA_KEY_ARTIST, artist);
         prevMetadata.putString(METADATA_KEY_ALBUM, album);
-        if (duration > 0) prevMetadata.putLong(METADATA_KEY_DURATION, duration);
+        if (duration > 0 && !isRestoreTrack(metadataTrack)) {
+            prevMetadata.putLong(METADATA_KEY_DURATION, duration);
+        }
         publishMetadata(playback);
         updatePlaybackState(playback);
+    }
+
+    private static boolean isRestoreTrack(Track track) {
+        if (track == null) return false;
+        String id = track.originalItem.getString("id");
+        return id != null && id.endsWith("//default//restorePlay");
     }
 
     private void publishMetadata(ExoPlayback playback) {
         if (prevMetadata == null) return;
         long duration = playback.getDuration();
-        if (metadataTrack == playback.getCurrentTrack() && duration > 0) {
+        if (metadataTrack == playback.getCurrentTrack() && duration > 0 && !isRestoreTrack(metadataTrack)) {
             prevMetadata.putLong(METADATA_KEY_DURATION, duration);
         }
         session.setMetadata(prevMetadata.build());

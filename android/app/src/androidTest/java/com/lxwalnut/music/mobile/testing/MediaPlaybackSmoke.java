@@ -144,6 +144,41 @@ public final class MediaPlaybackSmoke extends Instrumentation {
             check(controller.getPlaybackState().getState() == PlaybackState.STATE_PLAYING, "resume did not reach platform session");
             check("Smoke Test Song".equals(controller.getMetadata().getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)),
                     "resume reverted current song display");
+
+
+            // Use the same WAV as a restore-only source so the native timeline reports a
+            // measurable length, and check that it never gets published as the song length.
+            Bundle restore = new Bundle(track);
+            restore.putString("id", "smoke__//fixture__//default//restorePlay");
+            restore.putString("musicId", "restore-track");
+            restore.putString("title", "Saved Song");
+            runOnMainSync(() -> {
+                ExoPlayback player = binder.getPlayback();
+                player.pause();
+                player.add(new Track(context, restore, binder.getRatingType()), 0,
+                        new PromiseImpl(args -> {}, args -> { throw new AssertionError("restore fixture rejected"); }));
+                player.skip(0, new PromiseImpl(args -> {}, args -> { throw new AssertionError("restore skip failed"); }));
+            });
+            await("restore-only native timeline", () -> {
+                boolean[] matches = new boolean[1];
+                runOnMainSync(() -> {
+                    ExoPlayback player = binder.getPlayback();
+                    Track current = player.getCurrentTrack();
+                    matches[0] = current != null && "restore-track".equals(current.originalItem.getString("musicId"))
+                            && player.getDuration() == 40000L && player.getState() != PlaybackState.STATE_PLAYING;
+                });
+                return matches[0];
+            });
+            runOnMainSync(() -> {
+                binder.updateNowPlayingMetadata(new NowPlayingMetadata(context, restore, binder.getRatingType()),
+                        false, "Saved Song", "Smoke Test Artist");
+                binder.updateNowPlayingTitles(40000, "Saved Song", "Smoke Test Artist", "Smoke Test Album");
+            });
+            await("restore title without silent asset duration", () -> {
+                MediaMetadata info = controller.getMetadata();
+                return info != null && "Saved Song".equals(info.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE))
+                        && info.getLong(MediaMetadata.METADATA_KEY_DURATION) == 0;
+            });
         } finally {
             context.unbindService(connection);
         }

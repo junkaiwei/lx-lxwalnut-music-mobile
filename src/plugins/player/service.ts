@@ -1,7 +1,7 @@
 import { AppState, DeviceEventEmitter, NativeModules } from 'react-native'
 import TrackPlayer, { State as TPState, Event as TPEvent } from 'react-native-track-player'
 import playerState from '@/store/player/state'
-import { isTempId, isEmpty } from './utils'
+import { isTempId, isEmpty, isRestoreTrackId } from './utils'
 import { exitApp } from '@/core/common'
 import { getCurrentTrackId } from './playList'
 import { getPlayIntent, pause, play, playNext, playPrev } from '@/core/player/player'
@@ -286,7 +286,8 @@ const registerPlaybackService = async () => {
   })
   TrackPlayer.addEventListener(TPEvent.PlaybackTrackChanged, async (info) => {
     global.lx.playerTrackId = await getCurrentTrackId()
-    if (info.track == null) return
+    // Restoring the paused card is not the end of a played track.
+    if (info.track == null || isRestoreTrackId()) return
 
     if (isEmpty()) {
       await TrackPlayer.pause()

@@ -35,7 +35,7 @@ function load(path, mocks, globals = {}, extra = '') {
   return exports
 }
 
-function serviceHarness({ state = 2, initialize = asyncNoop, recover } = {}) {
+function serviceHarness({ state = 2, initialize = asyncNoop, recover, getTrackId } = {}) {
   const nativeEvents = new EventEmitter()
   const devices = new EventEmitter()
   const events = new EventEmitter()
@@ -43,6 +43,8 @@ function serviceHarness({ state = 2, initialize = asyncNoop, recover } = {}) {
   let intent = state === 3
   let plays = 0
   let pauses = 0
+  let nativePauses = 0
+  let ended = 0
   const finishes = []
   const timers = new Map()
   let nextTimer = 0
@@ -55,6 +57,8 @@ function serviceHarness({ state = 2, initialize = asyncNoop, recover } = {}) {
   const appEvent = Object.assign(events, {
     error: noop,
     playerError: () => events.emit('playerError'),
+    playerPause: noop, pause: noop, playerEmptied: noop,
+    playerEnded: () => { ended++ },
   })
   const stateEnum = { Playing: 3, Buffering: 6, Paused: 2 }
   const core = {
@@ -74,9 +78,13 @@ function serviceHarness({ state = 2, initialize = asyncNoop, recover } = {}) {
     'react-native-track-player': {
       State: stateEnum, Event: new Proxy({}, { get: (_, key) => key }),
       getState: async () => state, addEventListener: nativeEvents.on.bind(nativeEvents),
+      pause: async () => { nativePauses++ },
     },
-    '@/store/player/state': player, './utils': { isTempId: () => false }, '@/core/common': {},
-    './playList': {}, '@/core/player/player': core, '@/core/desktopLyric': {},
+    '@/store/player/state': player, './utils': {
+      isTempId: () => false, isEmpty: () => /\/\/default(?:\/\/restorePlay)?$/.test(lx.playerTrackId),
+      isRestoreTrackId: () => lx.playerTrackId?.endsWith('//default//restorePlay'),
+    }, '@/core/common': {},
+    './playList': { getCurrentTrackId: getTrackId }, '@/core/player/player': core, '@/core/desktopLyric': {},
     '@/store/setting/state': {}, '@/utils/nativeModules/musicWidget': { updateWidget: asyncNoop },
     '@/core/init/playback': {
       initializePlayback: initialize, markExternalPlaybackControl: noop, invalidatePlaybackInitialization: noop,
@@ -108,6 +116,8 @@ function serviceHarness({ state = 2, initialize = asyncNoop, recover } = {}) {
     queues: (incoming) => { commands.push(...incoming); devices.emit('track-player-control') },
     timeout: () => { for (const [id, cb] of [...timers]) { timers.delete(id); cb() } },
     error: () => nativeEvents.emit('PlaybackError', { message: 'expired stream' }),
+    trackChanged: () => nativeEvents.emit('PlaybackTrackChanged', { track: 0 }),
+    trackEvents: () => ({ nativePauses, ended }),
     result: () => ({ plays, pauses, finishes, intent }),
     isArmed: () => timers.size > 0,
   }
@@ -192,6 +202,19 @@ test('late URL refresh does not play after a subsequent external Pause', async (
   assert.equal(h.result().intent, false)
 })
 
+test('the restored placeholder does not emit end-of-song or pause a newly requested Play', async () => {
+  let trackId = 'song__//1__//default//restorePlay'
+  const h = serviceHarness({ getTrackId: async () => trackId })
+  await h.start()
+  h.trackChanged()
+  await flush()
+  assert.deepEqual(h.trackEvents(), { nativePauses: 0, ended: 0 })
+  trackId = 'song__//2__//default'
+  h.trackChanged()
+  await flush()
+  assert.deepEqual(h.trackEvents(), { nativePauses: 1, ended: 1 })
+})
+
 test('explicitly picking the paused song reuses its URL and a later Pause can cancel it', async () => {
   const song = { id: 'song', source: 'local' }
   const player = { playMusicInfo: { musicInfo: song }, playInfo: {}, playQuality: '128k' }
@@ -229,6 +252,40 @@ test('explicitly picking the paused song reuses its URL and a later Pause can ca
   await core.pause()
   await replay
   assert.equal(queued[1].shouldPlay(), false)
+})
+
+test('cold external restore prepares the saved song without playing the placeholder', async () => {
+  const song = { id: 'song', source: 'local' }
+  const player = { playMusicInfo: { musicInfo: song }, playInfo: {}, playQuality: '128k' }
+  const calls = []
+  const trackInfo = { id: song.id }
+  player.musicInfo = trackInfo
+  const playerMocks = {
+    '@/core/init/playback': { isExternalPlaybackControl: () => true },
+    './progress': { setProgress: (...args) => calls.push(['progress', ...args]) }, '@/plugins/player': {
+      isInitialized: () => true, setPause: asyncNoop,
+      initTrackInfo: async (...args) => { calls.push(['placeholder', ...args]) },
+      setPlay: () => assert.fail('restore must not start playback'),
+    },
+    '@/core/player/playStatus': { setStatusText: noop }, '@/store/player/state': player,
+    '@/store/player/action': {}, '@/store/setting/state': { setting: {} },
+    '@/core/player/playInfo': { getList: () => [song], setPlayListId: noop, setPlayMusicInfo: noop },
+    '@/core/list': {}, '@/config/constant': {}, '@/core/dislikeList': {}, '@/core/player/playedList': { clearPlayedList: noop },
+    '@/core/player/tempPlayList': { clearTempPlayeList: noop },
+    '@/core/music': { getLyricInfo: () => new Promise(noop), getPicPath: () => new Promise(noop) },
+    '@/core/music/utils': { getPreferredQuality: () => '128k' },
+    '@/utils/debugLog': { getLogFilter: () => false }, '@/core/music/urlValidator': {},
+    './playerErrorHandler': {}, '@/utils/common': {}, './utils': {}, '@/core/oneDrive/utils': {},
+    './preload': {}, './offlineUrlMap': {}, '@/plugins/player/utils': {}, '@/utils/log': {},
+    'react-native-background-timer': {}, '@/utils/tools': {},
+    '@/core/xiaomusic/xiaoaiCast': { isCastActive: () => false },
+  }
+  const lx = { restorePlayInfo: { time: 17, maxTime: 100 } }
+  const core = load('src/core/player/player.ts', playerMocks, { global: { lx } })
+  await core.playList('list', 0)
+  assert.deepEqual(calls, [['progress', 17, 100], ['placeholder', song, trackInfo]])
+  assert.equal(core.getPlayIntent(), false)
+  assert.equal(lx.restorePlayInfo, null)
 })
 
 test('three Activity launch events in one JS process each set the home root once', async () => {
@@ -311,6 +368,7 @@ async function simulateFirstPlaying(trackId, currentState = 3) {
     './utils': {
       isTempId: (id = global.lx.playerTrackId) => !id || id.endsWith('//default'),
       isEmpty: () => !global.lx.playerTrackId,
+      isRestoreTrackId: () => false,
     },
     './playList': { getCurrentTrackId: () => trackRead.promise },
     '@/store/player/state': player, '@/core/music/utils': { isWyCloudMusic: () => false },
@@ -364,7 +422,7 @@ test('song details and late duration are published together without substituting
     },
     '@/config': {}, 'react-native-quick-base64': {}, '@/store/setting/state': {},
     '@/store/player/state': { musicInfo: song, lastLyric: 'Lyric' }, '@/core/webdavMusic/logger': {},
-    './utils': { getPosition: async () => 17, getDuration },
+    './utils': { getPosition: async () => 17, getDuration, isRestoreTrackId: () => false },
   }, { global }, '\nexport { syncWidgetNow }')
   player.delayUpdateMusicInfo(song, 'Lyric')
   await flush()
@@ -390,4 +448,36 @@ test('song details and late duration are published together without substituting
     [{ ...songMetadata, duration: 0 }, true],
     [{ ...songMetadata, duration: 86 }, true],
   ])
+})
+
+test('initTrackInfo publishes the saved title, not the silent asset duration', async () => {
+  const song = { id: 'song', name: 'Song', singer: 'Artist', meta: {} }
+  const global = { lx: {} }
+  const queue = []
+  const calls = []
+  const player = load('src/plugins/player/playList.ts', {
+    'react-native-track-player': {
+      add: async (tracks) => { queue.push(...tracks) },
+      getQueue: async () => queue,
+      skip: async (index) => calls.push(['skip', index]),
+      play: () => assert.fail('must not play the placeholder'),
+      getState: async () => 2, State: { Playing: 3 },
+      getDuration: async () => 1,
+      updateNowPlayingMetadata: async (info, playing) => calls.push(['metadata', info.title, info.duration, playing]),
+    },
+    '@/utils/nativeModules/musicWidget': { updateWidget: asyncNoop },
+    'react-native-background-timer': { setTimeout: noop, clearTimeout: noop },
+    '@/config': { defaultUrl: 'asset:///silent.mp3' }, 'react-native-quick-base64': {},
+    '@/store/setting/state': {}, '@/store/player/state': { musicInfo: song }, '@/core/webdavMusic/logger': {},
+    './utils': {
+      getPosition: async () => 0, getDuration: async () => 1,
+      isRestoreTrackId: (id) => id?.endsWith('//default//restorePlay'),
+    },
+  }, { global })
+  await player.initTrackInfo(song, song)
+  await flush()
+  assert.equal(queue.length, 1)
+  assert.equal(queue[0].url, 'asset:///silent.mp3')
+  assert.match(global.lx.playerTrackId, /default\/\/restorePlay$/)
+  assert.deepEqual(calls, [['skip', 0], ['metadata', 'Song', 0, false]])
 })

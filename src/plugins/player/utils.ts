@@ -12,12 +12,11 @@ import settingState from '@/store/setting/state'
 
 export { useBufferProgress } from './hook'
 
-const emptyIdRxp = /\/\/default$/
-const tempIdRxp = /\/\/default$|\/\/default\/\/restorePlay$/
-export const isEmpty = (trackId = global.lx.playerTrackId) => {
-  return !trackId || emptyIdRxp.test(trackId)
-}
-export const isTempId = (trackId = global.lx.playerTrackId) => !trackId || tempIdRxp.test(trackId)
+export const isRestoreTrackId = (trackId = global.lx.playerTrackId) =>
+  !!trackId && trackId.endsWith('//default//restorePlay')
+export const isEmpty = (trackId = global.lx.playerTrackId) =>
+  !trackId || trackId.endsWith('//default') || isRestoreTrackId(trackId)
+export const isTempId = isEmpty
 
 const playMusic = ((
   fn: (musicInfo: LX.Player.PlayMusic, url: string, time: number, shouldPlay?: () => boolean) => void,

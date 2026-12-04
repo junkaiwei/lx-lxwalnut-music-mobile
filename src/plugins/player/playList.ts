@@ -7,7 +7,7 @@ import { btoa } from 'react-native-quick-base64'
 import settingState from '@/store/setting/state'
 import playerState from '@/store/player/state'
 import { webDAVLog } from '@/core/webdavMusic/logger'
-import { getPosition, getDuration } from './utils'
+import { getPosition, getDuration, isRestoreTrackId } from './utils'
 
 const list: LX.Player.Track[] = []
 
@@ -259,10 +259,13 @@ export const updateMetaData = async (
 }
 
 export const initTrackInfo = async (musicInfo: LX.Player.PlayMusic, mInfo: LX.Player.MusicInfo) => {
-  const tracks = buildTracks(musicInfo)
-  await TrackPlayer.add(tracks).then(() => list.push(...tracks))
+  const [track] = buildTracks(musicInfo)
+  track.id = `${track.id}//restorePlay`
+  await TrackPlayer.add([track])
+  list.push(track)
   const queue = (await TrackPlayer.getQueue()) as LX.Player.Track[]
-  await TrackPlayer.skip(queue.findIndex((t) => t.id == tracks[0].id))
+  await TrackPlayer.skip(queue.findIndex((t) => t.id == track.id))
+  global.lx.playerTrackId = track.id
   delayUpdateMusicInfo(mInfo)
 }
 
@@ -330,7 +333,9 @@ const updateMetaInfo = async (mInfo: LX.Player.MusicInfo, lyric?: string) => {
   ])
   if (trackId !== global.lx.playerTrackId) return
   state.isPlaying = playState === State.Playing
-  const duration = Number.isFinite(measuredDuration) && measuredDuration > 0 ? measuredDuration : 0
+  const duration = !isRestoreTrackId(trackId) && Number.isFinite(measuredDuration) && measuredDuration > 0
+    ? measuredDuration
+    : 0
   state.prevDuration = duration
   let artwork = mInfo.pic ?? prevArtwork
   if (mInfo.pic) prevArtwork = mInfo.pic
