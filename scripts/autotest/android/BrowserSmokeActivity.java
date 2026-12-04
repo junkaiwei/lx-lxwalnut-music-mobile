@@ -13,7 +13,7 @@ import android.util.Log;
 public final class BrowserSmokeActivity extends Activity {
     private static final String TAG = "LxBrowserSmoke";
     private static final ComponentName BROWSER = new ComponentName("com.luna.music",
-            "com.lxwalnut.music.mobile.probe.VivoCardProbeService");
+            "com.guichaguri.trackplayer.service.MusicService");
     private final Handler handler = new Handler(Looper.getMainLooper());
     private MediaBrowser browser;
 

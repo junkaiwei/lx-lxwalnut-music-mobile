@@ -1,6 +1,11 @@
 package com.guichaguri.trackplayer.service;
 
+import android.content.Context;
 import android.content.Intent;
+import android.media.browse.MediaBrowser.MediaItem;
+import android.media.session.MediaSession;
+import android.net.Uri;
+import android.service.media.MediaBrowserService;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -9,6 +14,9 @@ import android.view.KeyEvent;
 import android.util.Log;
 
 import java.util.ArrayDeque;
+import java.util.Collections;
+import java.util.List;
+import java.util.UUID;
 
 import androidx.core.app.NotificationCompat;
 import androidx.localbroadcastmanager.content.LocalBroadcastManager;
@@ -18,9 +26,7 @@ import androidx.media3.common.util.UnstableApi;
 
 import com.facebook.react.bridge.Arguments;
 import com.facebook.react.bridge.WritableArray;
-import com.facebook.react.bridge.WritableMap;
 import com.guichaguri.trackplayer.R;
-import com.facebook.react.jstasks.HeadlessJsTaskConfig;
 
 import javax.annotation.Nullable;
 
@@ -28,19 +34,26 @@ import javax.annotation.Nullable;
  * @author Guichaguri
  */
 @UnstableApi
-public class MusicService extends HeadlessJsTaskService {
+public class MusicService extends MediaBrowserService {
 
     public static final String CONTROL_INTENT = "com.guichaguri.trackplayer.control";
     public static final String CONTROL_EVENT = "track-player-control";
     public static final String COMMAND_EXTRA = "command";
-    public static final String BROWSER_BIND = "com.guichaguri.trackplayer.browser";
+    private static final String VIVO_BROWSER_ACTION = "com.vivo.musicwidgetmix.support.service";
+    // Exported only for the browser protocol. Internal intents are distinguished by filter data,
+    // not extras (Android uses the intent filter to cache a service's binding).
+    private static final Uri INTERNAL_ROUTE = Uri.parse("lx-playback://internal/" + UUID.randomUUID());
+
+    public static Intent internalIntent(Context context) {
+        return new Intent(context, MusicService.class).setData(INTERNAL_ROUTE);
+    }
     public static final String VIVO_BROWSER_PACKAGE = "com.vivo.musicwidgetmix";
     private static final String START_SESSION_PLAYBACK = "com.guichaguri.trackplayer.sessionPlay";
     private final ArrayDeque<String> pendingCommands = new ArrayDeque<>();
-    private boolean browserBound;
     private boolean sessionStartRequested;
     private boolean started;
     private boolean controlStartup;
+    private boolean destroying;
     private static boolean running;
 
     public static boolean isRunning() {
@@ -49,19 +62,6 @@ public class MusicService extends HeadlessJsTaskService {
 
     MusicManager manager;
     Handler handler;
-
-    @Nullable
-    @Override
-    protected HeadlessJsTaskConfig getTaskConfig(Intent intent) {
-        WritableMap data = Arguments.createMap();
-        data.putBoolean("externalControl", controlStartup);
-        return new HeadlessJsTaskConfig("TrackPlayer", data, 0, true);
-    }
-
-    @Override
-    public void onHeadlessJsTaskFinish(int taskId) {
-        // Overridden to prevent the service from being terminated
-    }
 
     public void emit(String event, Bundle data) {
         Intent intent = new Intent(Utils.EVENT_INTENT);
@@ -85,10 +85,11 @@ public class MusicService extends HeadlessJsTaskService {
         started = false;
         running = false;
 
+        stopService(new Intent(this, TrackPlayerHeadlessService.class));
         if (handler != null) handler.removeCallbacksAndMessages(null);
         if (manager == null) return;
 
-        if (browserBound) {
+        if (getSessionToken() != null && !destroying) {
             // MediaBrowserService cannot replace its token while clients are connected.
             manager.resetForBrowser();
         } else {
@@ -111,10 +112,10 @@ public class MusicService extends HeadlessJsTaskService {
     public boolean handleSessionCommand(String command) {
         if (started && !controlStartup) return false;
         if (!started) {
-            if (!browserBound || !isColdSessionCaller()) return true;
+            if (getSessionToken() == null || !isColdSessionCaller()) return true;
             if (!sessionStartRequested) {
                 if (!"play".equals(command)) return true;
-                Intent start = new Intent(this, MusicService.class).setAction(START_SESSION_PLAYBACK);
+                Intent start = internalIntent(this).setAction(START_SESSION_PLAYBACK);
                 try {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(start);
                     else startService(start);
@@ -155,7 +156,7 @@ public class MusicService extends HeadlessJsTaskService {
         controlStartup = false;
         if (!keepService) {
             // A browser binding can keep the service alive after stopSelf().
-            if (browserBound) destroy();
+            if (getSessionToken() != null) destroy();
             stopForeground(true);
             stopSelf();
         }
@@ -165,29 +166,41 @@ public class MusicService extends HeadlessJsTaskService {
     @Nullable
     @Override
     public IBinder onBind(Intent intent) {
-        if (BROWSER_BIND.equals(intent.getAction())) {
-            browserBound = true;
-            ensureManager();
-            if (!started) manager.getMetadata().prepareBrowserSession();
-            return new MusicBinder(this, manager);
-        }
-        if(Utils.CONNECT_INTENT.equals(intent.getAction())) {
+        String action = intent.getAction();
+        if (Utils.CONNECT_INTENT.equals(action) && INTERNAL_ROUTE.equals(intent.getData())) {
             return manager == null ? null : new MusicBinder(this, manager);
         }
-
-        return super.onBind(intent);
+        if (VIVO_BROWSER_ACTION.equals(action)) {
+            return super.onBind(new Intent(intent).setAction(SERVICE_INTERFACE));
+        }
+        return SERVICE_INTERFACE.equals(action) ? super.onBind(intent) : null;
     }
 
     @Override
-    public boolean onUnbind(Intent intent) {
-        if (BROWSER_BIND.equals(intent.getAction())) browserBound = false;
-        return super.onUnbind(intent);
+    public BrowserRoot onGetRoot(String clientPackageName, int clientUid, Bundle rootHints) {
+        if (!VIVO_BROWSER_PACKAGE.equals(clientPackageName)) return null;
+        if (getSessionToken() == null) {
+            ensureManager();
+            if (!started) manager.getMetadata().prepareBrowserSession();
+            setSessionToken((MediaSession.Token) manager.getMetadata().getSession().getSessionToken().getToken());
+            Log.i(Utils.LOG, "vivo browser connected directly to TrackPlayer");
+        }
+        return new BrowserRoot("lx-vivo-probe", null);
+    }
+
+    @Override
+    public void onLoadChildren(String parentId, Result<List<MediaItem>> result) {
+        result.sendResult(Collections.emptyList());
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         String action = intent == null ? null : intent.getAction();
         boolean media = Intent.ACTION_MEDIA_BUTTON.equals(action);
+        if (!media && (intent == null || !INTERNAL_ROUTE.equals(intent.getData()))) {
+            if (!started) stopSelf(startId);
+            return START_NOT_STICKY;
+        }
         boolean widget = CONTROL_INTENT.equals(action);
         boolean session = START_SESSION_PLAYBACK.equals(action);
         if (!started) showStartupNotification();
@@ -223,7 +236,8 @@ public class MusicService extends HeadlessJsTaskService {
             started = true;
             running = true;
             if (controlStartup) Log.d(Utils.LOG, "cold playback starting TrackPlayer headless task");
-            super.onStartCommand(intent, flags, startId);
+            startService(new Intent(this, TrackPlayerHeadlessService.class)
+                    .putExtra(TrackPlayerHeadlessService.EXTERNAL_CONTROL, controlStartup));
         } else if (!media && !widget && !session) {
             // A foreground initialization joining a cold start now owns the service.
             controlStartup = false;
@@ -248,7 +262,7 @@ public class MusicService extends HeadlessJsTaskService {
     @Override
     public void onDestroy() {
         super.onDestroy();
-        browserBound = false;
+        destroying = true;
         destroy();
         stopForeground(true);
     }

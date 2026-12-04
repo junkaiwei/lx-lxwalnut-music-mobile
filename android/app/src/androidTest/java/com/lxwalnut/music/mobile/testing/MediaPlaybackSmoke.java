@@ -57,7 +57,7 @@ public final class MediaPlaybackSmoke extends Instrumentation {
         Intent launch = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
         launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         startActivitySync(launch);
-        runOnMainSync(() -> context.startForegroundService(new Intent(context, MusicService.class)));
+        runOnMainSync(() -> context.startForegroundService(MusicService.internalIntent(context)));
         await("TrackPlayer started", MusicService::isRunning);
 
         CountDownLatch bound = new CountDownLatch(1);
@@ -69,7 +69,7 @@ public final class MediaPlaybackSmoke extends Instrumentation {
             }
             @Override public void onServiceDisconnected(ComponentName name) {}
         };
-        Intent connectionIntent = new Intent(context, MusicService.class).setAction(Utils.CONNECT_INTENT);
+        Intent connectionIntent = MusicService.internalIntent(context).setAction(Utils.CONNECT_INTENT);
         check(context.bindService(connectionIntent, connection, 0), "could not bind TrackPlayer");
         try {
             check(bound.await(10, TimeUnit.SECONDS), "TrackPlayer binder timeout");

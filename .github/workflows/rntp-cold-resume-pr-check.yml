@@ -1,7 +1,7 @@
-name: LX metadata A/B APK (build only)
+name: LX direct Vivo entry APK (build only)
 on:
   push:
-    branches: [ci/lx-meta-a, ci/lx-meta-b]
+    branches: [ci/lx-vivo-direct-entry]
 permissions:
   contents: read
 jobs:
@@ -27,10 +27,7 @@ jobs:
           signer=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
           "$signer" verify --print-certs "$apk"
           mkdir -p packaged
-          case "$GITHUB_REF_NAME" in
-            ci/lx-meta-a) cp "$apk" packaged/LX-A-original-logs.apk ;;
-            ci/lx-meta-b) cp "$apk" packaged/LX-B-current-logs.apk ;;
-          esac
+          cp "$apk" packaged/LX-A-vivo-direct-entry.apk
       - name: Upload APK
         uses: actions/upload-artifact@v7
         with:
