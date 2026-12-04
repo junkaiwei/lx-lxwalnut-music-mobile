@@ -59,18 +59,12 @@ const widgetSyncInfo: {
 let widgetSyncTimer: ReturnType<typeof BackgroundTimer.setInterval> | null = null
 
 const syncWidgetNow = async () => {
-  const { trackId, musicId } = widgetSyncInfo
+  const { trackId } = widgetSyncInfo
   const [position, duration] = await Promise.all([
     getPosition().catch(() => 0),
     getDuration().catch(() => 0),
   ])
   if (trackId !== widgetSyncInfo.trackId || trackId !== global.lx.playerTrackId) return
-  if (widgetSyncInfo.isPlaying && Number.isFinite(duration) && duration > 0 &&
-      duration !== state.prevDuration && playerState.musicInfo.id === musicId) {
-    // Streaming duration may become available after the first Playing event.
-    state.prevDuration = duration
-    delayUpdateMusicInfo(playerState.musicInfo, playerState.lastLyric)
-  }
   void updateWidget(
     widgetSyncInfo.title,
     widgetSyncInfo.artist,
@@ -244,6 +238,7 @@ export const updateMetaData = async (
   const [duration, trackInfo] = await Promise.all([TrackPlayer.getDuration(), getCurrentTrack()])
   if (!trackInfo || musicId !== playerState.musicInfo.id) return
   if (!force && isPlay === state.isPlaying && state.prevDuration === duration) return
+  state.prevDuration = duration
   delayUpdateMusicInfo(musicInfo, lyric)
 }
 
@@ -315,16 +310,10 @@ const updateMetaInfo = async (mInfo: LX.Player.MusicInfo, lyric?: string) => {
   const trackId = global.lx.playerTrackId
   const stillCurrent = () => trackId === global.lx.playerTrackId && mInfo.id === playerState.musicInfo.id
   if (!stillCurrent()) return
-  const [playState, measuredDuration] = await Promise.all([
-    TrackPlayer.getState(),
-    TrackPlayer.getDuration().catch(() => 0),
-  ])
+  const playState = await TrackPlayer.getState()
   if (!stillCurrent()) return
   state.isPlaying = playState === State.Playing
-  const duration = !isRestoreTrackId(trackId) && Number.isFinite(measuredDuration) && measuredDuration > 0
-    ? measuredDuration
-    : 0
-  state.prevDuration = duration
+  const duration = isRestoreTrackId(trackId) ? 0 : state.prevDuration || 0
   const artwork = mInfo.pic ?? undefined
   let mainTitle: string
   let artistText: string
@@ -335,16 +324,14 @@ const updateMetaInfo = async (mInfo: LX.Player.MusicInfo, lyric?: string) => {
     mainTitle = lyric
     artistText = `${mInfo.name}${mInfo.singer ? ` - ${mInfo.singer}` : ''}`
   }
-  const metadata = {
-    title: mInfo.name ?? 'Unknow',
-    artist: mInfo.singer ?? '',
-    album: mInfo.album ?? '',
-    notificationTitle: mainTitle,
-    notificationText: artistText,
-    artwork,
-    duration,
-  }
-  await TrackPlayer.updateNowPlayingMetadata(metadata, state.isPlaying)
+  await TrackPlayer.updateNowPlayingMetadata(
+    { title: mainTitle, artist: artistText, album: undefined, artwork, duration },
+    state.isPlaying
+  )
+  if (!stillCurrent()) return
+  void TrackPlayer.updateNowPlayingTitles(
+    duration * 1000, mInfo.name ?? 'Unknow', mInfo.singer ?? '', mInfo.album ?? ''
+  )
   if (!stillCurrent()) return
 
   // Update home screen widgets (4x1 & 4x2)

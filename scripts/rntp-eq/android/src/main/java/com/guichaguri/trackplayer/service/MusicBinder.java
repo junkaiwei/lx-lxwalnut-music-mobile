@@ -71,7 +71,7 @@ public class MusicBinder extends Binder {
         MetadataManager metadata = manager.getMetadata();
 
         // TODO elapsedTime
-        metadata.updateMetadata(getPlayback(), nowPlaying, isPlaying, notificationTitle, notificationText, null);
+        metadata.updateMetadata(getPlayback(), nowPlaying, isPlaying);
         metadata.setActive(true);
     }
 
