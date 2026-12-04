@@ -108,7 +108,7 @@ export const updateNowPlayingTitles = async (
   artist: string,
   album: string
 ) => {
-  return TrackPlayer.updateNowPlayingTitles(duration, title, artist, album)
+  return TrackPlayer.updateNowPlayingTitles(isTempId() ? 0 : duration, title, artist, album)
 }
 
 export const resetPlay = async () => Promise.all([setPause(), setCurrentTime(0)])

@@ -116,9 +116,25 @@ public final class MediaPlaybackSmoke extends Instrumentation {
                         true, "Separate lyric line", "Separate notification text");
             });
 
-            // A loaded timeline supplies duration even with no duration property in the initial JS payload.
+            // A loaded Exo timeline must not fill in duration absent from the JS payload.
             awaitNativeState(binder, PlaybackState.STATE_PLAYING, "WAV playback");
-            runOnMainSync(() -> binder.updateNowPlayingTitles(0, "Updated lyric", "Smoke Test Artist", "Smoke Test Album"));
+            await("WAV timeline duration", () -> {
+                long[] duration = new long[1];
+                runOnMainSync(() -> duration[0] = binder.getPlayback().getDuration());
+                return duration[0] == 40000L;
+            });
+            await("initial song metadata without automatic duration", () -> {
+                MediaMetadata metadata = controller.getMetadata();
+                return metadata != null && "smoke-track".equals(metadata.getString(MediaMetadata.METADATA_KEY_MEDIA_ID))
+                        && metadata.getLong(MediaMetadata.METADATA_KEY_DURATION) == 0L;
+            });
+            Bundle playbackMetadata = new Bundle(track);
+            playbackMetadata.putDouble("duration", 40d);
+            runOnMainSync(() -> {
+                binder.updateNowPlayingMetadata(new NowPlayingMetadata(context, playbackMetadata, binder.getRatingType()),
+                        true, "Separate lyric line", "Separate notification text");
+                binder.updateNowPlayingTitles(0, "Updated lyric", "Smoke Test Artist", "Smoke Test Album");
+            });
             await("retained display title, cover and real duration", () -> {
                 MediaMetadata metadata = controller.getMetadata();
                 return metadata != null && metadata.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART) != null
@@ -172,12 +188,26 @@ public final class MediaPlaybackSmoke extends Instrumentation {
             runOnMainSync(() -> {
                 binder.updateNowPlayingMetadata(new NowPlayingMetadata(context, restore, binder.getRatingType()),
                         false, "Saved Song", "Smoke Test Artist");
-                binder.updateNowPlayingTitles(40000, "Saved Song", "Smoke Test Artist", "Smoke Test Album");
+                binder.updateNowPlayingTitles(0, "Saved Song", "Smoke Test Artist", "Smoke Test Album");
             });
             await("restore title without silent asset duration", () -> {
                 MediaMetadata info = controller.getMetadata();
                 return info != null && "Saved Song".equals(info.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE))
                         && info.getLong(MediaMetadata.METADATA_KEY_DURATION) == 0;
+            });
+            runOnMainSync(() -> {
+                ExoPlayback player = binder.getPlayback();
+                player.skip(1, new PromiseImpl(args -> {}, args -> { throw new AssertionError("real track skip failed"); }));
+                player.play();
+            });
+            awaitNativeState(binder, PlaybackState.STATE_PLAYING, "real track after restore");
+            runOnMainSync(() -> binder.updateNowPlayingMetadata(
+                    new NowPlayingMetadata(context, playbackMetadata, binder.getRatingType()),
+                    true, "Smoke Test Song", "Smoke Test Artist"));
+            await("real track gets explicit duration after restore", () -> {
+                MediaMetadata info = controller.getMetadata();
+                return info != null && "smoke-track".equals(info.getString(MediaMetadata.METADATA_KEY_MEDIA_ID))
+                        && info.getLong(MediaMetadata.METADATA_KEY_DURATION) == 40000L;
             });
         } finally {
             context.unbindService(connection);

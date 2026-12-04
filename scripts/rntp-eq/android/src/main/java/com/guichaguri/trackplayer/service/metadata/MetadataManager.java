@@ -55,7 +55,6 @@ import java.util.List;
 public class MetadataManager {
 
     private final MusicService service;
-    private final MusicManager manager;
     private final MediaSessionCompat session;
 
     private int ratingType = RatingCompat.RATING_NONE;
@@ -66,7 +65,6 @@ public class MetadataManager {
     private CustomTarget<Bitmap> artworkTarget;
     private NotificationCompat.Builder builder;
     private MediaMetadataCompat.Builder prevMetadata = null;
-    private Track metadataTrack = null;
     private Uri prevArtwork = null;
     private Bitmap prevArtResource = null;
 
@@ -75,7 +73,6 @@ public class MetadataManager {
     @SuppressLint("UnspecifiedImmutableFlag")
     public MetadataManager(MusicService service, MusicManager manager) {
         this.service = service;
-        this.manager = manager;
 
         String channel = Utils.getNotificationChannel(service);
         this.builder = new NotificationCompat.Builder(service, channel);
@@ -160,7 +157,6 @@ public class MetadataManager {
             artworkTarget = null;
         }
         prevMetadata = null;
-        metadataTrack = null;
         prevArtwork = null;
         prevArtResource = null;
         session.setMetadata(null);
@@ -255,7 +251,7 @@ public class MetadataManager {
         prevArtResource = bitmap;
         prevMetadata.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, bitmap);
         builder.setLargeIcon(bitmap);
-        publishMetadata(manager.getPlayback());
+        publishMetadata();
         updateNotification();
     }
 
@@ -271,9 +267,9 @@ public class MetadataManager {
         if (track.artwork != null) {
             prevMetadata.putString(METADATA_KEY_ALBUM_ART_URI, track.artwork.toString());
         }
-        metadataTrack = playback.getCurrentTrack();
-        if (metadataTrack != null) {
-            prevMetadata.putString(METADATA_KEY_MEDIA_ID, metadataTrack.originalItem.getString("musicId"));
+        Track current = playback.getCurrentTrack();
+        if (current != null) {
+            prevMetadata.putString(METADATA_KEY_MEDIA_ID, current.originalItem.getString("musicId"));
         }
 
         RequestManager rm = Glide.with(service.getApplicationContext());
@@ -319,26 +315,15 @@ public class MetadataManager {
         prevMetadata.putString(METADATA_KEY_TITLE, title);
         prevMetadata.putString(METADATA_KEY_ARTIST, artist);
         prevMetadata.putString(METADATA_KEY_ALBUM, album);
-        if (duration > 0 && !isRestoreTrack(metadataTrack)) {
+        if (duration > 0) {
             prevMetadata.putLong(METADATA_KEY_DURATION, duration);
         }
-        publishMetadata(playback);
+        publishMetadata();
         updatePlaybackState(playback);
     }
 
-    private static boolean isRestoreTrack(Track track) {
-        if (track == null) return false;
-        String id = track.originalItem.getString("id");
-        return id != null && id.endsWith("//default//restorePlay");
-    }
-
-    private void publishMetadata(ExoPlayback playback) {
-        if (prevMetadata == null) return;
-        long duration = playback.getDuration();
-        if (metadataTrack == playback.getCurrentTrack() && duration > 0 && !isRestoreTrack(metadataTrack)) {
-            prevMetadata.putLong(METADATA_KEY_DURATION, duration);
-        }
-        session.setMetadata(prevMetadata.build());
+    private void publishMetadata() {
+        if (prevMetadata != null) session.setMetadata(prevMetadata.build());
     }
 
     /**
@@ -401,8 +386,8 @@ public class MetadataManager {
     @SuppressLint("RestrictedApi")
     public void updatePlayback(ExoPlayback playback, boolean playing) {
         updatePlayback(playing);
+        publishMetadata();
         updatePlaybackState(playback);
-        publishMetadata(playback);
         updateNotification();
     }
 

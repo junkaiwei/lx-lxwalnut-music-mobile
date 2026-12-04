@@ -481,3 +481,26 @@ test('initTrackInfo publishes the saved title, not the silent asset duration', a
   assert.match(global.lx.playerTrackId, /default\/\/restorePlay$/)
   assert.deepEqual(calls, [['skip', 0], ['metadata', 'Song', 0, false]])
 })
+
+test('Bluetooth lyric updates forward JS duration only for a real track', async () => {
+  const calls = []
+  const global = { lx: { playerTrackId: 'song__//seed__//default//restorePlay' } }
+  const player = load('src/plugins/player/utils.ts', {
+    'react-native-track-player': {
+      State: {}, Capability: {}, Event: {}, RepeatMode: {},
+      updateNowPlayingTitles: async (...args) => calls.push(args),
+    },
+    'react-native-background-timer': {}, './playList': {}, './hook': {},
+    '@/utils/fs': {}, '@/utils/tools': {}, '@/store/setting/state': {},
+  }, { global })
+  await player.updateNowPlayingTitles(40000, 'Saved Song', 'Artist', 'Album')
+  global.lx.playerTrackId = 'song__//seed__//default'
+  await player.updateNowPlayingTitles(40000, 'Saved Song', 'Artist', 'Album')
+  global.lx.playerTrackId = 'song__//seed__//file:///song'
+  await player.updateNowPlayingTitles(86000, 'Lyric', 'Artist', 'Album')
+  assert.deepEqual(calls, [
+    [0, 'Saved Song', 'Artist', 'Album'],
+    [0, 'Saved Song', 'Artist', 'Album'],
+    [86000, 'Lyric', 'Artist', 'Album'],
+  ])
+})
