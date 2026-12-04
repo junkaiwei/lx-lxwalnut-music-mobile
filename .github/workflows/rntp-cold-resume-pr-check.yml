@@ -1,7 +1,7 @@
-name: OriginOS Luna package validation
+name: LX metadata A/B APK (build only)
 on:
   push:
-    branches: [ci/rntp-single-media-session, ci/rntp-luna-track-metadata]
+    branches: [ci/lx-meta-a, ci/lx-meta-b]
 permissions:
   contents: read
 jobs:
@@ -11,10 +11,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup
-      - name: Run all regression tests
-        run: |
-          node node_modules/typescript/bin/tsc -p scripts/autotest/tsconfig.json
-          node --test scripts/autotest/*.test.mjs
       - name: Build Release with debug test key only
         env:
           DISABLE_SVG: 1
@@ -22,17 +18,23 @@ jobs:
           cd android
           sed -i '/^org.gradle.java.home=/d' gradle.properties
           bash gradlew :app:assembleRelease -PreactNativeArchitectures=arm64-v8a -PMYAPP_UPLOAD_STORE_FILE=debug.keystore -PMYAPP_UPLOAD_KEY_ALIAS=androiddebugkey -PMYAPP_UPLOAD_STORE_PASSWORD=android -PMYAPP_UPLOAD_KEY_PASSWORD=android
-      - name: Verify diagnostic service in merged manifest
+      - name: Name the APK and record package and signature
         run: |
+          set -euo pipefail
           apk=$(find android/app/build/outputs/apk/release -name '*-arm64-v8a.apk' -print -quit)
-          "$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" manifest print "$apk" > /tmp/probe-manifest.xml
-          grep -F 'com.vivo.musicwidgetmix.support.service' /tmp/probe-manifest.xml
-          grep -F 'VivoCardProbeService' /tmp/probe-manifest.xml
-          grep -F 'package="com.luna.music"' /tmp/probe-manifest.xml
-      - name: Upload ARM64 test APK
+          test -n "$apk"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" manifest application-id "$apk"
+          signer=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
+          "$signer" verify --print-certs "$apk"
+          mkdir -p packaged
+          case "$GITHUB_REF_NAME" in
+            ci/lx-meta-a) cp "$apk" packaged/LX-A-original-logs.apk ;;
+            ci/lx-meta-b) cp "$apk" packaged/LX-B-current-logs.apk ;;
+          esac
+      - name: Upload APK
         uses: actions/upload-artifact@v7
         with:
-          path: android/app/build/outputs/apk/release/*-arm64-v8a.apk
+          path: packaged/*.apk
           if-no-files-found: error
           archive: false
           retention-days: 7
