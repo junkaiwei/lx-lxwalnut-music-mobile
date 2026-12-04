@@ -1,0 +1,39 @@
+name: LX master Luna control APK (build only)
+on:
+  push:
+    branches: [ci/lx-master-luna-logs]
+permissions:
+  contents: read
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+      - name: Add diagnostic logs to the original dependency
+        run: node scripts/log-master-media-metadata.cjs
+      - name: Build Release with debug test key only
+        env:
+          DISABLE_SVG: 1
+        run: |
+          cd android
+          sed -i '/^org.gradle.java.home=/d' gradle.properties
+          bash gradlew :app:assembleRelease -PreactNativeArchitectures=arm64-v8a -PMYAPP_UPLOAD_STORE_FILE=debug.keystore -PMYAPP_UPLOAD_KEY_ALIAS=androiddebugkey -PMYAPP_UPLOAD_STORE_PASSWORD=android -PMYAPP_UPLOAD_KEY_PASSWORD=android
+      - name: Name the APK and record package and signature
+        run: |
+          set -euo pipefail
+          apk=$(find android/app/build/outputs/apk/release -name '*-arm64-v8a.apk' -print -quit)
+          test -n "$apk"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" manifest application-id "$apk"
+          signer=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
+          "$signer" verify --print-certs "$apk"
+          mkdir -p packaged
+          cp "$apk" packaged/LX-master-luna-logs.apk
+      - name: Upload APK
+        uses: actions/upload-artifact@v7
+        with:
+          path: packaged/*.apk
+          if-no-files-found: error
+          archive: false
+          retention-days: 7

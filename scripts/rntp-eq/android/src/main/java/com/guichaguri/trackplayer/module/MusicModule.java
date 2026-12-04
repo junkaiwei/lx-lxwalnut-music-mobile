@@ -324,6 +324,8 @@ public class MusicModule extends ReactContextBaseJavaModule implements ServiceCo
 
         waitForConnection(() -> {
             NowPlayingMetadata metadata = new NowPlayingMetadata(getReactApplicationContext(), data, binder.getRatingType());
+            Log.i("LXMediaMetadata", "variant=MASTER stage=input durationSec=" + data.getDouble("duration", 0)
+                    + " convertedMs=" + metadata.duration + " playing=" + isPlaying);
             binder.updateNowPlayingMetadata(metadata, isPlaying);
             callback.resolve(null);
         });
@@ -340,6 +342,7 @@ public class MusicModule extends ReactContextBaseJavaModule implements ServiceCo
     @ReactMethod
     public void updateNowPlayingTitles(float duration, String title, String artist, String album, final Promise callback) {
       waitForConnection(() -> {
+        Log.i("LXMediaMetadata", "variant=MASTER stage=titles durationMs=" + (long) duration);
         binder.updateNowPlayingTitles((long) duration, title, artist, album);
         callback.resolve(null);
       });
