@@ -82,7 +82,37 @@ public class MetadataManager {
         this.session = new MediaSessionCompat(service, "TrackPlayer", null, null);
 
         session.setFlags(MediaSessionCompat.FLAG_HANDLES_QUEUE_COMMANDS);
-        session.setCallback(new ButtonEvents(service, manager));
+        session.setCallback(new ButtonEvents(service, manager) {
+            @Override
+            public void onPlay() {
+                if (!service.handleSessionCommand("play")) super.onPlay();
+            }
+
+            @Override
+            public void onPause() {
+                if (!service.handleSessionCommand("pause")) super.onPause();
+            }
+
+            @Override
+            public void onStop() {
+                if (!service.handleSessionCommand("stop")) super.onStop();
+            }
+
+            @Override
+            public void onSkipToNext() {
+                if (!service.handleSessionCommand("next")) super.onSkipToNext();
+            }
+
+            @Override
+            public void onSkipToPrevious() {
+                if (!service.handleSessionCommand("previous")) super.onSkipToPrevious();
+            }
+
+            @Override
+            public void onSkipToQueueItem(long id) {
+                if (manager.getPlayback() != null) super.onSkipToQueueItem(id);
+            }
+        });
 
         Context context = service.getApplicationContext();
         String packageName = context.getPackageName();
@@ -115,6 +145,27 @@ public class MetadataManager {
 
     public MediaSessionCompat getSession() {
         return session;
+    }
+
+    public void prepareBrowserSession() {
+        session.setPlaybackState(new PlaybackStateCompat.Builder()
+                .setActions(PlaybackStateCompat.ACTION_PLAY)
+                .setState(PlaybackStateCompat.STATE_PAUSED, 0, 0)
+                .build());
+    }
+
+    public void resetBrowserSession() {
+        if (artworkTarget != null) {
+            Glide.with(service.getApplicationContext()).clear(artworkTarget);
+            artworkTarget = null;
+        }
+        prevMetadata = null;
+        metadataTrack = null;
+        prevArtwork = null;
+        prevArtResource = null;
+        session.setMetadata(null);
+        setActive(false);
+        prepareBrowserSession();
     }
 
     /**
