@@ -39,7 +39,6 @@ public class MusicService extends MediaBrowserService {
     public static final String CONTROL_INTENT = "com.guichaguri.trackplayer.control";
     public static final String CONTROL_EVENT = "track-player-control";
     public static final String COMMAND_EXTRA = "command";
-    private static final String VIVO_BROWSER_ACTION = "com.vivo.musicwidgetmix.support.service";
     // Exported only for the browser protocol. Internal intents are distinguished by filter data,
     // not extras (Android uses the intent filter to cache a service's binding).
     private static final Uri INTERNAL_ROUTE = Uri.parse("lx-playback://internal/" + UUID.randomUUID());
@@ -176,9 +175,6 @@ public class MusicService extends MediaBrowserService {
         String action = intent.getAction();
         if (Utils.CONNECT_INTENT.equals(action) && INTERNAL_ROUTE.equals(intent.getData())) {
             return manager == null ? null : new MusicBinder(this, manager);
-        }
-        if (VIVO_BROWSER_ACTION.equals(action)) {
-            return super.onBind(new Intent(intent).setAction(SERVICE_INTERFACE));
         }
         return SERVICE_INTERFACE.equals(action) ? super.onBind(intent) : null;
     }
