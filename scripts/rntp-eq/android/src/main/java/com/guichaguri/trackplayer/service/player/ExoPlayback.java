@@ -27,9 +27,11 @@ import androidx.media3.common.util.UnstableApi;
 import androidx.media3.datasource.HttpDataSource;
 import androidx.media3.exoplayer.ExoPlaybackException;
 import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.analytics.AnalyticsListener;
 import androidx.media3.exoplayer.metadata.MetadataOutput;
 
 import com.google.common.collect.ImmutableList;
+import com.guichaguri.trackplayer.service.ColdPlaybackTrace;
 import com.guichaguri.trackplayer.service.MusicManager;
 import com.guichaguri.trackplayer.service.Utils;
 import com.guichaguri.trackplayer.service.models.Track;
@@ -71,6 +73,31 @@ public abstract class ExoPlayback<T extends Player> implements Player.Listener, 
 
     public void initialize() {
         player.addListener(this);
+        if (player instanceof ExoPlayer) {
+            ((ExoPlayer) player).addAnalyticsListener(new AnalyticsListener() {
+                @Override
+                public void onAudioPositionAdvancing(EventTime eventTime, long playoutStartSystemTimeMs) {
+                    if (eventTime.windowIndex != player.getCurrentMediaItemIndex()
+                            || (eventTime.mediaPeriodId != null && eventTime.currentMediaPeriodId != null
+                            && !eventTime.mediaPeriodId.equals(eventTime.currentMediaPeriodId))) return;
+                    traceRealTrack("exo_audio_position_advancing", "playout_wall_ms=" + playoutStartSystemTimeMs);
+                }
+            });
+        }
+    }
+
+    private void traceRealTrack(String stage, String detail) {
+        if (!ColdPlaybackTrace.isObserving()) return;
+        Track track = getCurrentTrack();
+        String id = track == null || track.originalItem == null ? null : track.originalItem.getString("id");
+        if (id == null || id.isEmpty() || id.endsWith("//default") || id.endsWith("//default//restorePlay")) return;
+        ColdPlaybackTrace.observe(stage, "track=" + Integer.toHexString(id.hashCode())
+                + " item=" + player.getCurrentMediaItemIndex()
+                + " state=" + player.getPlaybackState()
+                + " play_when_ready=" + player.getPlayWhenReady()
+                + " suppression=" + player.getPlaybackSuppressionReason()
+                + " position_ms=" + player.getCurrentPosition()
+                + " buffered_ms=" + player.getBufferedPosition() + " " + detail);
     }
 
     public List<Track> getQueue() {
@@ -317,11 +344,13 @@ public abstract class ExoPlayback<T extends Player> implements Player.Listener, 
 
     @Override
     public void onPlaybackStateChanged(int state) {
+        traceRealTrack("exo_state", "");
         handlePlaybackStateChange();
     }
 
     @Override
     public void onPlayWhenReadyChanged(boolean playWhenReady, int reason) {
+        traceRealTrack("exo_play_when_ready", "change_reason=" + reason);
         handlePlaybackStateChange();
         Log.d(Utils.LOG, "reason: " + reason);
 
@@ -338,6 +367,7 @@ public abstract class ExoPlayback<T extends Player> implements Player.Listener, 
 
     @Override
     public void onPlaybackSuppressionReasonChanged(int playbackSuppressionReason) {
+        traceRealTrack("exo_suppression", "");
         handlePlaybackStateChange();
         boolean ducking = false;
 
@@ -353,7 +383,14 @@ public abstract class ExoPlayback<T extends Player> implements Player.Listener, 
     }
 
     @Override
+    public void onIsLoadingChanged(boolean isLoading) {
+        traceRealTrack("exo_loading", "loading=" + isLoading);
+    }
+
+    @Override
     public void onPlayerError(PlaybackException error) {
+        traceRealTrack("exo_player_error", "error=" + error.getErrorCodeName()
+                + " cause=" + (error.getCause() == null ? "none" : error.getCause().getClass().getSimpleName()));
         String code;
         Throwable cause = error.getCause();
         if (cause instanceof HttpDataSource.HttpDataSourceException) {

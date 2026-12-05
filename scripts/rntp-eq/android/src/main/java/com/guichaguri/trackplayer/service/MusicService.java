@@ -67,6 +67,7 @@ public class MusicService extends HeadlessJsTaskService {
 
     @Override
     public void onHeadlessJsTaskFinish(int taskId) {
+        ColdPlaybackTrace.observe("headless_finish", "task_id=" + taskId);
         // The playback service remains alive after the JS startup task finishes.
     }
 

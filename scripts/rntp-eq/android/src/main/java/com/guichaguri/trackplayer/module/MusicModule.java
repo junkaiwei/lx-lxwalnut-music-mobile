@@ -263,7 +263,7 @@ public class MusicModule extends ReactContextBaseJavaModule implements ServiceCo
 
     @ReactMethod(isBlockingSynchronousMethod = true)
     public boolean traceColdPlayback(String stage, String detail) {
-        ColdPlaybackTrace.step(stage, detail);
+        ColdPlaybackTrace.observe(stage, detail);
         return true;
     }
 

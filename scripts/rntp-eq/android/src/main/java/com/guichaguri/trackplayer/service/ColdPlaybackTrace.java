@@ -8,6 +8,7 @@ public final class ColdPlaybackTrace {
     private static int attempt;
     private static long receivedAt = -1;
     private static long initializedAt = -1;
+    private static long observeUntil = -1;
 
     private ColdPlaybackTrace() {}
 
@@ -17,6 +18,7 @@ public final class ColdPlaybackTrace {
 
     static synchronized void received(long time, String source) {
         receivedAt = time;
+        observeUntil = time + 300_000;
         initializedAt = -1;
         attempt++;
         Log.i(TAG, "attempt=" + attempt + " stage=native_received source=" + source
@@ -27,6 +29,18 @@ public final class ColdPlaybackTrace {
         if (receivedAt < 0) return;
         Log.i(TAG, "attempt=" + attempt + " stage=" + stage
                 + " t_ms=" + SystemClock.elapsedRealtime() + " " + detail);
+    }
+
+    public static synchronized boolean isObserving() {
+        return SystemClock.elapsedRealtime() <= observeUntil;
+    }
+
+    // Keep observing audio output and cleanup after the first PLAYING marker.
+    public static synchronized void observe(String stage, String detail) {
+        long time = SystemClock.elapsedRealtime();
+        if (time > observeUntil) return;
+        Log.i(TAG, "attempt=" + attempt + " stage=" + stage + " t_ms=" + time
+                + " wall_ms=" + System.currentTimeMillis() + " " + detail);
     }
 
     public static synchronized void initialized(boolean restored) {

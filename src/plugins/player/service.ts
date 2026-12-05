@@ -321,7 +321,8 @@ const native = NativeModules.TrackPlayerModule as {
   finishPlaybackControl: (keepService: boolean) => Promise<boolean>
 }
 
-let draining = false
+let drainTask: Promise<void> | undefined
+let wakeDrain: (() => void) | undefined
 let notified = false
 
 type PlaybackStartup = {
@@ -333,35 +334,48 @@ type PlaybackStartup = {
   expiration: Promise<void>
   expire: () => void
   cleanup?: Promise<void>
+  finishing?: Promise<void>
 }
 
 let startup: PlaybackStartup | undefined
 
-const finishControl = async (keepService: boolean) => {
-  if (!startup) return
-  clearTimeout(startup.timer)
-  startup = undefined
-  if (!keepService) {
-    await updateWidget(
-      playerState.musicInfo.name || '',
-      playerState.musicInfo.singer || '',
-      playerState.musicInfo.album || '',
-      false,
-      playerState.musicInfo.pic ?? undefined,
-      playerState.progress.nowPlayTime,
-      playerState.progress.maxPlayTime
-    )
-  }
-  if (await native.finishPlaybackControl(keepService || AppState.currentState === 'active')) {
-    invalidatePlaybackInitialization()
-  }
+const finishControl = (keepService: boolean) => {
+  const attempt = startup
+  if (!attempt) return Promise.resolve()
+  if (attempt.finishing) return attempt.finishing
+  clearTimeout(attempt.timer)
+  native.traceColdPlayback?.('finish_control_start', `keep=${keepService}`)
+  let succeeded = false
+  attempt.finishing = Promise.resolve().then(async () => {
+    if (!keepService) {
+      await updateWidget(
+        playerState.musicInfo.name || '',
+        playerState.musicInfo.singer || '',
+        playerState.musicInfo.album || '',
+        false,
+        playerState.musicInfo.pic ?? undefined,
+        playerState.progress.nowPlayTime,
+        playerState.progress.maxPlayTime
+      )
+    }
+    if (await native.finishPlaybackControl(keepService || AppState.currentState === 'active')) {
+      invalidatePlaybackInitialization()
+    }
+    succeeded = true
+  }).finally(() => {
+    native.traceColdPlayback?.('finish_control_done', `keep=${keepService} ok=${succeeded}`)
+    startup = undefined
+  })
+  wakeDrain?.()
+  return attempt.finishing
 }
 
 const armControlTimeout = (attempt: PlaybackStartup) => {
   clearTimeout(attempt.timer)
+  native.traceColdPlayback?.('timeout_armed', `recovery=${attempt.recovering} timeout_ms=30000`)
   attempt.timer = setTimeout(() => {
+    native.traceColdPlayback?.('timeout_fired', `initializing=${attempt.initializing} requested=${attempt.requestedPlayback}`)
     attempt.expired = true
-    native.traceColdPlayback?.('js_timeout', `initializing=${attempt.initializing} requested=${attempt.requestedPlayback}`)
     if (attempt.initializing) cancelPlaybackInitialization()
     // A timeout before dispatch must not pause playback started by somebody else.
     const stopped = attempt.requestedPlayback ? pause() : Promise.resolve()
@@ -370,6 +384,7 @@ const armControlTimeout = (attempt: PlaybackStartup) => {
       .then(() => finishControl(false))
       .catch((error: unknown) => playerLog.warn(String(error)))
     attempt.expire()
+    wakeDrain?.()
   }, 30000)
 }
 
@@ -391,12 +406,21 @@ const beginControl = () => {
   return attempt
 }
 
-const drainPlaybackControls = async () => {
-  notified = true
-  if (draining) return
-  draining = true
+const runPlaybackControls = async () => {
   try {
-    do {
+    for (;;) {
+      const finishing = startup?.cleanup ?? startup?.finishing
+      if (finishing) {
+        await finishing.catch(() => {}) // The caller logs failures.
+        continue
+      }
+      if (!notified) {
+        if (!startup) return
+        // RN stops driving ordinary JS timers when the last headless task returns.
+        await new Promise<void>((resolve) => { wakeDrain = resolve })
+        wakeDrain = undefined
+        continue
+      }
       notified = false
       try {
         const commands = await native.takePendingPlaybackCommands()
@@ -439,10 +463,8 @@ const drainPlaybackControls = async () => {
             case 'toggle': {
               const state = await Promise.race([TrackPlayer.getState(), attempt.expiration])
               if (attempt.expired) break
-              if (state === TPState.Playing || state === TPState.Buffering || getPlayIntent()) {
-                native.traceColdPlayback?.('js_toggle_pauses', `state=${state} intent=${getPlayIntent()}`)
-                await pause()
-              } else {
+              if (state === TPState.Playing || state === TPState.Buffering || getPlayIntent()) await pause()
+              else {
                 attempt.requestedPlayback = true
                 native.traceColdPlayback?.('js_play_requested', `state=${state} source=toggle`)
                 play()
@@ -473,10 +495,16 @@ const drainPlaybackControls = async () => {
           playerLog.warn(`external_playback cleanup_failed reason=${String(cleanupError)}`)
         })
       }
-    } while (notified)
+    }
   } finally {
-    draining = false
+    drainTask = undefined
   }
+}
+
+const drainPlaybackControls = () => {
+  notified = true
+  wakeDrain?.()
+  return drainTask ??= runPlaybackControls()
 }
 
 export default async (data?: { externalControl?: boolean }) => {
@@ -490,5 +518,9 @@ export default async (data?: { externalControl?: boolean }) => {
       }
     })
   }
-  await drainPlaybackControls()
+  try {
+    await drainPlaybackControls()
+  } finally {
+    native.traceColdPlayback?.('headless_js_return', '')
+  }
 }
