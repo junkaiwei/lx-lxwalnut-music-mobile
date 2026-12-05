@@ -40,9 +40,10 @@ jobs:
           apk=packaged/LX-direct-apple-music-arm64.apk
           package=$("$aapt" dump badging "$apk" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")
           test "$package" = com.apple.android.music
-          certs=$("$apksigner" verify --print-certs "$apk")
-          printf '%s\n' "$certs"
-          cert=$(printf '%s\n' "$certs" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+          "$apksigner" verify --print-certs-pem "$apk" > "$RUNNER_TEMP/lx-apple-apk.pem"
+          openssl x509 -in "$RUNNER_TEMP/lx-apple-apk.pem" -outform DER -out "$RUNNER_TEMP/lx-apple-apk.der"
+          cert=$(sha256sum "$RUNNER_TEMP/lx-apple-apk.der" | awk '{print $1}')
+          printf 'APK certificate SHA-256: %s\n' "$cert"
           test "$cert" = f0aac9b0480c8d2f1f1614de4e858cf21177de002307ca3998beecac1d23edfd
       - name: Upload APK
         uses: actions/upload-artifact@v7
