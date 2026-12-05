@@ -293,6 +293,7 @@ public class MusicManager {
     }
 
     public void onStateChange(int state) {
+        ColdPlaybackTrace.step("native_state", "state=" + state);
         if (state == android.support.v4.media.session.PlaybackStateCompat.STATE_PLAYING && playback != null) {
             Track track = playback.getCurrentTrack();
             if (track != null && track.originalItem != null) {
@@ -467,12 +468,6 @@ public class MusicManager {
 
         hasAudioFocus = r != AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
     }*/
-
-    public void resetForBrowser() {
-        if (playback != null) onStop();
-        switchPlayback(null);
-        metadata.resetBrowserSession();
-    }
 
     public void destroy() {
         Log.d(Utils.LOG, "Releasing service resources...");

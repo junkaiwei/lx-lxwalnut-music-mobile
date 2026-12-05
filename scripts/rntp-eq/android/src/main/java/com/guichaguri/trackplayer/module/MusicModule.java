@@ -261,6 +261,12 @@ public class MusicModule extends ReactContextBaseJavaModule implements ServiceCo
         return true;
     }
 
+    @ReactMethod(isBlockingSynchronousMethod = true)
+    public boolean traceColdPlayback(String stage, String detail) {
+        ColdPlaybackTrace.step(stage, detail);
+        return true;
+    }
+
     @ReactMethod
     public void takePendingPlaybackCommands(Promise callback) {
         waitForConnection(callback, () -> callback.resolve(binder.takePendingCommands()));

@@ -317,6 +317,7 @@ type PlaybackCommand = 'play' | 'toggle' | 'pause' | 'stop' | 'next' | 'previous
 const native = NativeModules.TrackPlayerModule as {
   takePendingPlaybackCommands: () => Promise<PlaybackCommand[]>
   markColdPlaybackInitialized?: (restored: boolean) => boolean
+  traceColdPlayback?: (stage: string, detail: string) => boolean
   finishPlaybackControl: (keepService: boolean) => Promise<boolean>
 }
 
@@ -360,6 +361,7 @@ const armControlTimeout = (attempt: PlaybackStartup) => {
   clearTimeout(attempt.timer)
   attempt.timer = setTimeout(() => {
     attempt.expired = true
+    native.traceColdPlayback?.('js_timeout', `initializing=${attempt.initializing} requested=${attempt.requestedPlayback}`)
     if (attempt.initializing) cancelPlaybackInitialization()
     // A timeout before dispatch must not pause playback started by somebody else.
     const stopped = attempt.requestedPlayback ? pause() : Promise.resolve()
@@ -396,72 +398,82 @@ const drainPlaybackControls = async () => {
   try {
     do {
       notified = false
-      const commands = await native.takePendingPlaybackCommands()
-      if (!commands.length) continue
-      markExternalPlaybackControl()
-      const attempt = startup ?? beginControl()
-      attempt.initializing = true
-      const initialized = await Promise.race([initializePlayback(), attempt.expiration])
-      attempt.initializing = false
-      if (attempt.expired) {
-        await attempt.cleanup
-        continue
-      }
-      if (initialized && !initialized.restoreCancelled) {
-        native.markColdPlaybackInitialized?.(initialized.restored)
-      }
-      if (!playerState.playMusicInfo.musicInfo) {
-        await finishControl(false)
-        continue
-      }
-      let alreadyPlaying = false
-      for (const command of commands) {
-        if (attempt.expired) break
-        alreadyPlaying = false
-        switch (command) {
-          case 'play': {
-            const state = await Promise.race([TrackPlayer.getState(), attempt.expiration])
-            if (attempt.expired) break
-            alreadyPlaying = state === TPState.Playing
-            if (!alreadyPlaying && !(attempt.requestedPlayback && getPlayIntent())) {
-              attempt.requestedPlayback = true
-              play()
-            }
-            break
-          }
-          case 'toggle': {
-            const state = await Promise.race([TrackPlayer.getState(), attempt.expiration])
-            if (attempt.expired) break
-            if (state === TPState.Playing || state === TPState.Buffering || getPlayIntent()) await pause()
-            else {
-              attempt.requestedPlayback = true
-              play()
-            }
-            break
-          }
-          case 'pause':
-          case 'stop':
-            await pause()
-            break
-          case 'next':
-            attempt.requestedPlayback = true
-            await Promise.race([playNext(false, () => !attempt.expired), attempt.expiration])
-            break
-          case 'previous':
-            attempt.requestedPlayback = true
-            await Promise.race([playPrev(false, () => !attempt.expired), attempt.expiration])
-            break
+      try {
+        const commands = await native.takePendingPlaybackCommands()
+        if (!commands.length) continue
+        native.traceColdPlayback?.('js_dequeued', `commands=${commands.join(',')}`)
+        markExternalPlaybackControl()
+        const attempt = startup ?? beginControl()
+        attempt.initializing = true
+        const initialized = await Promise.race([initializePlayback(), attempt.expiration])
+        attempt.initializing = false
+        if (attempt.expired) {
+          await attempt.cleanup
+          continue
         }
+        if (initialized && !initialized.restoreCancelled) {
+          native.markColdPlaybackInitialized?.(initialized.restored)
+        }
+        if (!playerState.playMusicInfo.musicInfo) {
+          native.traceColdPlayback?.('js_no_saved_track', '')
+          await finishControl(false)
+          continue
+        }
+        let alreadyPlaying = false
+        for (const command of commands) {
+          if (attempt.expired) break
+          alreadyPlaying = false
+          native.traceColdPlayback?.('js_dispatch', `command=${command} intent=${getPlayIntent()}`)
+          switch (command) {
+            case 'play': {
+              const state = await Promise.race([TrackPlayer.getState(), attempt.expiration])
+              if (attempt.expired) break
+              alreadyPlaying = state === TPState.Playing
+              if (!alreadyPlaying && !(attempt.requestedPlayback && getPlayIntent())) {
+                attempt.requestedPlayback = true
+                native.traceColdPlayback?.('js_play_requested', `state=${state} source=play`)
+                play()
+              }
+              break
+            }
+            case 'toggle': {
+              const state = await Promise.race([TrackPlayer.getState(), attempt.expiration])
+              if (attempt.expired) break
+              if (state === TPState.Playing || state === TPState.Buffering || getPlayIntent()) {
+                native.traceColdPlayback?.('js_toggle_pauses', `state=${state} intent=${getPlayIntent()}`)
+                await pause()
+              } else {
+                attempt.requestedPlayback = true
+                native.traceColdPlayback?.('js_play_requested', `state=${state} source=toggle`)
+                play()
+              }
+              break
+            }
+            case 'pause':
+            case 'stop':
+              await pause()
+              break
+            case 'next':
+              attempt.requestedPlayback = true
+              await Promise.race([playNext(false, () => !attempt.expired), attempt.expiration])
+              break
+            case 'previous':
+              attempt.requestedPlayback = true
+              await Promise.race([playPrev(false, () => !attempt.expired), attempt.expiration])
+              break
+          }
+        }
+        if (attempt.expired) await attempt.cleanup
+        else if (alreadyPlaying) await finishControl(true)
+        else if (!getPlayIntent()) await finishControl(false)
+      } catch (error) {
+        native.traceColdPlayback?.('js_failed', '')
+        playerLog.warn(`external_playback stage=initialization_failed reason=${String(error)}`)
+        await finishControl(false).catch((cleanupError: unknown) => {
+          playerLog.warn(`external_playback cleanup_failed reason=${String(cleanupError)}`)
+        })
       }
-      if (attempt.expired) await attempt.cleanup
-      else if (alreadyPlaying) await finishControl(true)
-      else if (!getPlayIntent()) await finishControl(false)
     } while (notified)
-  } catch (error) {
-    playerLog.warn(`external_playback stage=initialization_failed reason=${String(error)}`)
-    await finishControl(false).catch((cleanupError: unknown) => {
-      playerLog.warn(`external_playback cleanup_failed reason=${String(cleanupError)}`)
-    })
   } finally {
     draining = false
   }

@@ -11,17 +11,22 @@ public final class ColdPlaybackTrace {
 
     private ColdPlaybackTrace() {}
 
-    public static void browserRoot(long enteredAt, boolean newToken) {
-        long now = SystemClock.elapsedRealtime();
-        Log.i(TAG, "stage=onGetRoot t_ms=" + enteredAt + " root_ms=" + (now - enteredAt)
-                + " new_token=" + newToken);
+    static void input(long time, String detail) {
+        Log.i(TAG, "stage=media_button t_ms=" + time + " " + detail);
     }
 
-    static synchronized void received(long time) {
+    static synchronized void received(long time, String source) {
         receivedAt = time;
         initializedAt = -1;
         attempt++;
-        Log.i(TAG, "attempt=" + attempt + " stage=onPlay_received t_ms=" + receivedAt);
+        Log.i(TAG, "attempt=" + attempt + " stage=native_received source=" + source
+                + " t_ms=" + receivedAt);
+    }
+
+    public static synchronized void step(String stage, String detail) {
+        if (receivedAt < 0) return;
+        Log.i(TAG, "attempt=" + attempt + " stage=" + stage
+                + " t_ms=" + SystemClock.elapsedRealtime() + " " + detail);
     }
 
     public static synchronized void initialized(boolean restored) {
