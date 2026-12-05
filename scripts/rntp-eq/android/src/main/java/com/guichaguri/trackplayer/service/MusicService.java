@@ -10,6 +10,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
+import android.os.SystemClock;
 import android.view.KeyEvent;
 import android.util.Log;
 
@@ -83,6 +84,7 @@ public class MusicService extends MediaBrowserService {
     }
 
     public void destroy() {
+        ColdPlaybackTrace.finish();
         pendingCommands.clear();
         sessionStartRequested = false;
         controlStartup = false;
@@ -118,6 +120,7 @@ public class MusicService extends MediaBrowserService {
     public boolean handleSessionCommand(String command) {
         if (started && !controlStartup) return false;
         if (!started) {
+            long receivedAt = SystemClock.elapsedRealtime();
             if (getSessionToken() == null || !isColdSessionCaller()) return true;
             if (!sessionStartRequested) {
                 if (!"play".equals(command)) return true;
@@ -126,6 +129,7 @@ public class MusicService extends MediaBrowserService {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(start);
                     else startService(start);
                     sessionStartRequested = true;
+                    ColdPlaybackTrace.received(receivedAt);
                 } catch (IllegalStateException | SecurityException error) {
                     Log.w(Utils.LOG, "media session playback start rejected", error);
                     return true;
@@ -158,6 +162,7 @@ public class MusicService extends MediaBrowserService {
 
     public boolean finishControlStartup(boolean keepService) {
         if (!controlStartup || !pendingCommands.isEmpty()) return false;
+        ColdPlaybackTrace.finish();
         controlStartup = false;
         if (!keepService) {
             // A browser binding can keep the service alive after stopSelf().
@@ -180,11 +185,14 @@ public class MusicService extends MediaBrowserService {
 
     @Override
     public BrowserRoot onGetRoot(String clientPackageName, int clientUid, Bundle rootHints) {
-        if (getSessionToken() == null) {
+        long enteredAt = SystemClock.elapsedRealtime();
+        boolean newToken = getSessionToken() == null;
+        if (newToken) {
             ensureManager();
             if (!started) manager.getMetadata().prepareBrowserSession();
             setSessionToken((MediaSession.Token) manager.getMetadata().getSession().getSessionToken().getToken());
         }
+        ColdPlaybackTrace.browserRoot(enteredAt, newToken);
         return new BrowserRoot(getPackageName(), null);
     }
 

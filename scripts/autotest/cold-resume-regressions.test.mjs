@@ -35,7 +35,7 @@ function load(path, mocks, globals = {}, extra = '') {
   return exports
 }
 
-function serviceHarness({ state = 2, initialize = asyncNoop, recover, getTrackId } = {}) {
+function serviceHarness({ state = 2, initialize = asyncNoop, playback, dropsService = false, recover, getTrackId } = {}) {
   const nativeEvents = new EventEmitter()
   const devices = new EventEmitter()
   const events = new EventEmitter()
@@ -72,7 +72,7 @@ function serviceHarness({ state = 2, initialize = asyncNoop, recover, getTrackId
       AppState: { currentState: 'background' }, DeviceEventEmitter: { addListener: devices.on.bind(devices) },
       NativeModules: { TrackPlayerModule: {
         takePendingPlaybackCommands: async () => commands.splice(0),
-        finishPlaybackControl: async (keep) => { finishes.push(keep); return false },
+        finishPlaybackControl: async (keep) => { finishes.push(keep); return dropsService && !keep },
       } },
     },
     'react-native-track-player': {
@@ -86,8 +86,9 @@ function serviceHarness({ state = 2, initialize = asyncNoop, recover, getTrackId
     }, '@/core/common': {},
     './playList': { getCurrentTrackId: getTrackId }, '@/core/player/player': core, '@/core/desktopLyric': {},
     '@/store/setting/state': {}, '@/utils/nativeModules/musicWidget': { updateWidget: asyncNoop },
-    '@/core/init/playback': {
+    '@/core/init/playback': playback ?? {
       initializePlayback: initialize, markExternalPlaybackControl: noop, invalidatePlaybackInitialization: noop,
+      cancelPlaybackInitialization: noop,
     },
     '@/utils/log': { playerLog: log, log }, '@/plugins/storage': { getAllKeys: async () => [] },
     '@/core/music/utils': { isWyCloudMusic: () => false },
@@ -149,6 +150,123 @@ test('an initialization timeout drops the old command, but a later tap can play'
   await flush()
   assert.equal(h.result().plays, 1)
 })
+
+for (const delayedRead of ['playlist catalog', 'saved playlist', 'event registration']) {
+  test(`a timed-out ${delayedRead} cannot overwrite the retry or register a second auto-next handler`, async () => {
+    const pending = deferred()
+    const entered = deferred()
+    const oldSong = { id: 'old' }
+    const newSong = { id: 'new' }
+    const appEvent = new EventEmitter()
+    const global = { lx: { playerStatus: { isInitialized: true } }, app_event: appEvent, state_event: new EventEmitter() }
+    const constants = { LIST_IDS: { TEMP: 'temp' } }
+    const applied = []
+    const sources = []
+    const catalogWrites = []
+    const next = []
+    let catalogReads = 0
+    let savedReads = 0
+    let songReads = 0
+    let listenersRegistered = 0
+
+    const lists = load('src/utils/listManage.ts', {
+      '@/utils/data': {
+        getUserLists: () => {
+          if (++catalogReads === 1 && delayedRead === 'playlist catalog') {
+            entered.resolve()
+            return pending.promise
+          }
+          return [{ id: 'current-catalog' }]
+        },
+        getListMusics: () => {
+          if (++songReads === 1 && delayedRead === 'saved playlist') {
+            entered.resolve()
+            return pending.promise
+          }
+          return [newSong]
+        },
+      },
+      '@/utils/common': {}, '@/config/constant': constants,
+    })
+    const resumePolicy = load('src/core/init/player/resumePolicy.ts', {})
+    const restore = load('src/core/init/player/playInfo.ts', {
+      '@/utils/data': {
+        getPlayInfo: async () => {
+          const musicId = ++savedReads === 1 && delayedRead === 'saved playlist' ? 'old' : 'new'
+          return { listId: 'saved', sourceListId: musicId, musicId, index: 0 }
+        },
+      },
+      '@/core/list': lists,
+      '@/core/player/player': {
+        playList: async (listId, index) => {
+          applied.push(lists.allMusicList.get(listId)[index].id)
+          global.lx.restorePlayInfo = null
+        },
+      },
+      '@/core/player/playInfo': { setPlaySourceListId: (id) => sources.push(id) },
+      '@/config/constant.ts': constants, '@/store/list/action': {},
+      '@/utils/bootLog': { bootLog: noop }, './resumePolicy': resumePolicy,
+    }, { global }).default
+    const initEndedHandler = load('src/core/init/player/player.ts', {
+      '@/core/player/playedList': {},
+      '@/core/recommendStream': { extendRecommendStreamIfNeeded: async () => true },
+      '@/core/player/player': { playNext: (auto) => next.push(auto) },
+      '@/core/player/playStatus': {}, '@/plugins/player': {}, '@/plugins/player/playList': {},
+      '@/store/player/state': {},
+    }, { global }).default
+    const playback = load('src/core/init/playback.ts', {
+      '@/core/common': { initSetting: async () => ({}) },
+      '@/core/platformAccount': { initPlatformAccounts: asyncNoop },
+      '@/core/list': {
+        getUserLists: lists.getUserLists,
+        setUserList: (userLists) => catalogWrites.push(userLists[0].id),
+      },
+      '@/core/apiSource': { setApiSource: noop }, '@/utils/musicSdk': { init: asyncNoop },
+      '@/core/player/player': {}, '@/utils/bootLog': { bootLog: noop },
+      './i18n': asyncNoop, './userApi': asyncNoop,
+      './player': async (setting) => {
+        listenersRegistered++
+        if (delayedRead === 'event registration') {
+          entered.resolve()
+          await pending.promise
+        }
+        await initEndedHandler(setting)
+      },
+      './player/playInfo': restore,
+    }, { global })
+    const h = serviceHarness({ playback, dropsService: true })
+    const first = h.start()
+    await entered.promise
+    h.timeout()
+    await first
+    assert.equal(global.lx.playerStatus.isInitialized, false)
+    assert.equal(h.result().plays, 0)
+
+    h.queues(['play'])
+    await flush()
+    if (delayedRead === 'event registration') {
+      assert.equal(listenersRegistered, 1)
+      assert.equal(h.result().plays, 0)
+      pending.resolve()
+      await flush()
+    }
+    assert.equal(h.result().plays, 1)
+    assert.deepEqual(applied, ['new'])
+
+    pending.resolve(delayedRead === 'playlist catalog' ? [{ id: 'stale-catalog' }] : [oldSong])
+    await flush()
+    assert.deepEqual(catalogWrites, ['current-catalog'])
+    assert.deepEqual(applied, ['new'])
+    assert.deepEqual(sources, ['new'])
+    assert.equal(lists.userLists[0].id, 'current-catalog')
+    assert.equal(lists.allMusicList.get('saved')[0].id, 'new')
+    assert.equal(listenersRegistered, 1)
+    assert.equal(appEvent.listenerCount('playerEnded'), 1)
+    appEvent.emit('playerEnded')
+    await flush()
+    assert.deepEqual(next, [true])
+  })
+}
 
 test('cold resume refreshes an expired stream with the original playhead and live intent', async () => {
   const calls = []
@@ -264,7 +382,7 @@ test('cold external restore prepares the saved song without playing the placehol
     '@/core/init/playback': { isExternalPlaybackControl: () => true },
     './progress': { setProgress: (...args) => calls.push(['progress', ...args]) }, '@/plugins/player': {
       isInitialized: () => true, setPause: asyncNoop,
-      initTrackInfo: async (...args) => { calls.push(['placeholder', ...args]) },
+      initTrackInfo: async (song, info) => { calls.push(['placeholder', song, info]) },
       setPlay: () => assert.fail('restore must not start playback'),
     },
     '@/core/player/playStatus': { setStatusText: noop }, '@/store/player/state': player,
@@ -288,7 +406,7 @@ test('cold external restore prepares the saved song without playing the placehol
   assert.equal(lx.restorePlayInfo, null)
 })
 
-test('three Activity launch events in one JS process each set the home root once', async () => {
+function appLaunchHarness({ initHome, prepare = asyncNoop, onError = (error) => assert.fail(error.message) } = {}) {
   let launch
   let roots = 0
   let preparations = 0
@@ -314,22 +432,124 @@ test('three Activity launch events in one JS process each set the home root once
     '@/utils/errorHandle': {}, '@/utils/log': { init: noop },
     '@/utils/bootLog': { bootLog: noop, getBootLog: () => '' },
     '@/utils/skiaWarmup': { warmupSkia: noop }, '@/config/globalData': {},
-    '@/utils/data': { getFontSize: async () => 1 }, './utils/nativeModules/utils': {},
-    './utils/windowSizeTools': { windowSizeTools: { init: async () => { preparations++ } } },
+    '@/utils/data': { getFontSize: async () => 1 }, './utils/nativeModules/utils': { exitApp: noop },
+    './utils/windowSizeTools': { windowSizeTools: { init: async () => { preparations++; await prepare() } } },
     './navigation/regLaunchedEvent': launchModule,
-    './utils/tools': { tipDialog: (error) => assert.fail(error.message) },
+    './utils/tools': { tipDialog: onError },
     '@/navigation': navigation,
-    '@/core/init': async () => { homesInitialized++; return noop },
+    '@/core/init': async () => {
+      homesInitialized++
+      return initHome ? initHome() : { handlePushedHomeScreen: noop, retryPlayback: false }
+    },
   }, { __DEV__: false, global, setTimeout: noop })
-  for (let i = 1; i <= 3; i++) {
-    launch()
-    await flush()
-    await flush()
-    assert.equal(roots, i)
+  return {
+    launch: async () => { launch(); await flush(); await flush() },
+    stats: () => [roots, preparations, homesInitialized],
   }
-  assert.equal(preparations, 1)
-  assert.equal(homesInitialized, 1)
+}
+
+test('three Activity launch events in one JS process each set the home root once', async () => {
+  const app = appLaunchHarness()
+  for (let i = 1; i <= 3; i++) {
+    await app.launch()
+    assert.deepEqual(app.stats(), [i, 1, 1])
+  }
 })
+
+function homePlaybackHarness(restorePlayInfo) {
+  let playerInit = 0
+  let autoPlays = 0
+  let themes = 0
+  const setting = { 'player.startupAutoPlay': true }
+  const global = { lx: { fontSize: 1 } }
+  const bootMessages = []
+  const initPlayback = load('src/core/init/playback.ts', {
+    '@/core/common': { initSetting: async () => setting },
+    '@/core/platformAccount': { initPlatformAccounts: asyncNoop },
+    '@/core/list': { getUserLists: asyncNoop, setUserList: noop },
+    '@/core/apiSource': { setApiSource: noop }, '@/utils/musicSdk': { init: asyncNoop },
+    '@/core/player/player': { play: () => { autoPlays++ } },
+    '@/utils/bootLog': { bootLog: (message) => bootMessages.push(message) },
+    './i18n': asyncNoop, './userApi': asyncNoop,
+    './player': async () => { playerInit++ }, './player/playInfo': restorePlayInfo,
+  }, { global })
+  const { default: initHome } = load('src/core/init/index.ts', {
+    './playback': initPlayback, 'react-native': { StatusBar: {} }, '@/core/common': {},
+    '@/navigation': { showPactModal: noop }, './theme': async () => { themes++ }, './dataInit': asyncNoop,
+    './sync': asyncNoop, './common': asyncNoop, './uiMode': asyncNoop, './deeplink': {},
+    '@/store/common/action': { setFontSize: noop },
+    '@/store/setting/state': { setting },
+    '@/core/version': { loadCustomVersion: asyncNoop, checkUpdate: asyncNoop },
+    '@/core/announcement': {}, '@/utils/androidVersion': {},
+    '@/utils/bootLog': { bootLog: noop }, '@/utils/tools': { cheatTip: asyncNoop },
+    '@/core/networkLyric': { init: noop }, '@/utils/log': {},
+    '@/config/migrate': { fixCorruptedSourceFields: asyncNoop },
+    'react-native-navigation': { Navigation: { setDefaultOptions: noop } },
+    '@/utils/nativeModules/utils': { setScreenOrientation: noop },
+    '@/core/xiaomusic/xiaomiPlaylistService': {}, '@/core/xiaomusic/xiaoaiCast': {},
+  }, { global, setTimeout: noop })
+  return { initPlayback, initHome, bootMessages, stats: () => [playerInit, themes, autoPlays] }
+}
+
+for (const method of ['add', 'skip']) {
+  test(`a first native ${method} failure still opens Home; another Activity restores playback once`, async () => {
+    const error = new Error(`TrackPlayer.${method} failed`)
+    const { player, song, queue } = restoreTrackHarness({ failOnce: method, error })
+    const playback = homePlaybackHarness(async () => {
+      await player.initTrackInfo(song, song)
+      return true
+    })
+    const app = appLaunchHarness({ initHome: playback.initHome })
+
+    await app.launch()
+    assert.deepEqual(app.stats(), [1, 1, 1])
+    assert.deepEqual(playback.stats(), [1, 1, 0])
+    assert.match(playback.bootMessages[0], /Saved playback restore failed/)
+
+    await app.launch()
+    await app.launch()
+    assert.deepEqual(app.stats(), [3, 1, 2])
+    assert.deepEqual(playback.stats(), [1, 1, 1])
+    assert.equal(queue.length, 1)
+  })
+}
+
+test('a background playback caller still receives the native restore error and can retry', async () => {
+  const error = new Error('TrackPlayer.add failed')
+  const { player, song } = restoreTrackHarness({ failOnce: 'add', error })
+  const playback = homePlaybackHarness(async () => {
+    await player.initTrackInfo(song, song)
+    return true
+  })
+  await assert.rejects(playback.initPlayback.initializePlayback(), (failure) => failure === error)
+  assert.equal((await playback.initPlayback.initializePlayback()).restored, true)
+})
+
+for (const stage of ['UI preparation', 'Home initialization']) {
+  test(`a rejected ${stage} is not cached across Activity launches`, async () => {
+    const errors = []
+    let attempts = 0
+    const tryOnce = () => {
+      if (++attempts === 1) throw new Error('transient UI failure')
+    }
+    const app = appLaunchHarness({
+      prepare: async () => { if (stage === 'UI preparation') tryOnce() },
+      initHome: async () => {
+        if (stage === 'Home initialization') tryOnce()
+        return { handlePushedHomeScreen: noop, retryPlayback: false }
+      },
+      onError: async ({ message }) => { errors.push(message) },
+    })
+    await app.launch()
+    assert.equal(app.stats()[0], 0)
+    await app.launch()
+    await app.launch()
+    assert.equal(app.stats()[0], 2)
+    assert.equal(errors.length, 1)
+    assert.match(errors[0], /transient UI failure/)
+    assert.equal(attempts, 2)
+  })
+}
 
 
 async function simulateFirstPlaying(trackId, currentState = 3) {
@@ -450,16 +670,22 @@ test('song details and late duration are published together without substituting
   ])
 })
 
-test('initTrackInfo publishes the saved title, not the silent asset duration', async () => {
+function restoreTrackHarness({ failOnce, error } = {}) {
   const song = { id: 'song', name: 'Song', singer: 'Artist', meta: {} }
   const global = { lx: {} }
   const queue = []
   const calls = []
   const player = load('src/plugins/player/playList.ts', {
     'react-native-track-player': {
-      add: async (tracks) => { queue.push(...tracks) },
+      add: async (tracks) => {
+        if (failOnce === 'add') { failOnce = undefined; throw error }
+        queue.push(...tracks)
+      },
       getQueue: async () => queue,
-      skip: async (index) => calls.push(['skip', index]),
+      skip: async (index) => {
+        if (failOnce === 'skip') { failOnce = undefined; throw error }
+        calls.push(['skip', index])
+      },
       play: () => assert.fail('must not play the placeholder'),
       getState: async () => 2, State: { Playing: 3 },
       getDuration: async () => 1,
@@ -474,6 +700,11 @@ test('initTrackInfo publishes the saved title, not the silent asset duration', a
       isRestoreTrackId: (id) => id?.endsWith('//default//restorePlay'),
     },
   }, { global })
+  return { player, song, queue, calls, global }
+}
+
+test('initTrackInfo publishes the saved title, not the silent asset duration', async () => {
+  const { player, song, queue, calls, global } = restoreTrackHarness()
   await player.initTrackInfo(song, song)
   await flush()
   assert.equal(queue.length, 1)

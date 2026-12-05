@@ -28,6 +28,7 @@ import androidx.media3.common.C;
 import androidx.media3.common.Player;
 import androidx.media3.common.util.UnstableApi;
 
+import com.guichaguri.trackplayer.service.ColdPlaybackTrace;
 import com.guichaguri.trackplayer.service.MusicBinder;
 import com.guichaguri.trackplayer.service.MusicService;
 import com.guichaguri.trackplayer.service.Utils;
@@ -252,6 +253,12 @@ public class MusicModule extends ReactContextBaseJavaModule implements ServiceCo
         constants.put("REPEAT_QUEUE", Player.REPEAT_MODE_ALL);
 
         return constants;
+    }
+
+    @ReactMethod(isBlockingSynchronousMethod = true)
+    public boolean markColdPlaybackInitialized(boolean restored) {
+        ColdPlaybackTrace.initialized(restored);
+        return true;
     }
 
     @ReactMethod

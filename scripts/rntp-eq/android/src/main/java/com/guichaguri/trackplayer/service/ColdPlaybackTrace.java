@@ -1,0 +1,55 @@
+package com.guichaguri.trackplayer.service;
+
+import android.os.SystemClock;
+import android.util.Log;
+
+public final class ColdPlaybackTrace {
+    private static final String TAG = "LXColdStart";
+    private static int attempt;
+    private static long receivedAt = -1;
+    private static long initializedAt = -1;
+
+    private ColdPlaybackTrace() {}
+
+    public static void browserRoot(long enteredAt, boolean newToken) {
+        long now = SystemClock.elapsedRealtime();
+        Log.i(TAG, "stage=onGetRoot t_ms=" + enteredAt + " root_ms=" + (now - enteredAt)
+                + " new_token=" + newToken);
+    }
+
+    static synchronized void received(long time) {
+        receivedAt = time;
+        initializedAt = -1;
+        attempt++;
+        Log.i(TAG, "attempt=" + attempt + " stage=onPlay_received t_ms=" + receivedAt);
+    }
+
+    public static synchronized void initialized(boolean restored) {
+        if (receivedAt < 0 || initializedAt >= 0) return;
+        initializedAt = SystemClock.elapsedRealtime();
+        Log.i(TAG, "attempt=" + attempt + " stage=initializePlayback_done t_ms=" + initializedAt
+                + " init_ms=" + (initializedAt - receivedAt) + " restored=" + restored);
+    }
+
+    static synchronized void playing(String trackId) {
+        if (receivedAt < 0 || initializedAt < 0 || trackId == null || trackId.isEmpty()
+                || trackId.endsWith("//default") || trackId.endsWith("//default//restorePlay")) return;
+        long now = SystemClock.elapsedRealtime();
+        Log.i(TAG, "attempt=" + attempt + " stage=first_real_playing t_ms=" + now
+                + " init_ms=" + (initializedAt - receivedAt)
+                + " after_init_ms=" + (now - initializedAt) + " total_ms=" + (now - receivedAt));
+        clear();
+    }
+
+    static synchronized void finish() {
+        if (receivedAt < 0) return;
+        Log.i(TAG, "attempt=" + attempt + " stage=finished_without_real_playing total_ms="
+                + (SystemClock.elapsedRealtime() - receivedAt));
+        clear();
+    }
+
+    private static void clear() {
+        receivedAt = -1;
+        initializedAt = -1;
+    }
+}

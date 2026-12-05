@@ -293,6 +293,12 @@ public class MusicManager {
     }
 
     public void onStateChange(int state) {
+        if (state == android.support.v4.media.session.PlaybackStateCompat.STATE_PLAYING && playback != null) {
+            Track track = playback.getCurrentTrack();
+            if (track != null && track.originalItem != null) {
+                ColdPlaybackTrace.playing(track.originalItem.getString("id"));
+            }
+        }
         Log.d(Utils.LOG, "onStateChange");
 
         Bundle bundle = new Bundle();
