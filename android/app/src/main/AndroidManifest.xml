@@ -132,8 +132,6 @@
         <intent-filter>
           <action android:name="android.media.browse.MediaBrowserService" />
         </intent-filter>
-        <intent-filter>
-        </intent-filter>
       </service>
       <service android:name="com.guichaguri.trackplayer.service.TrackPlayerHeadlessService"
         android:exported="false" />
