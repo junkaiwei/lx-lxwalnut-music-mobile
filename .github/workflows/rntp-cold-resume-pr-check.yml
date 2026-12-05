@@ -1,7 +1,7 @@
-name: LX B Vivo direct APK
+name: LX direct Apple Music APK
 on:
   push:
-    branches: [ci/lx-vivo-direct-entry]
+    branches: [ci/lx-direct-apple-ab]
 permissions:
   contents: read
 jobs:
@@ -20,11 +20,11 @@ jobs:
           bash gradlew :app:assembleRelease -PreactNativeArchitectures=arm64-v8a -PMYAPP_UPLOAD_STORE_FILE=debug.keystore -PMYAPP_UPLOAD_KEY_ALIAS=androiddebugkey -PMYAPP_UPLOAD_STORE_PASSWORD=android -PMYAPP_UPLOAD_KEY_PASSWORD=android
           mkdir -p ../packaged
           apk=$(find app/build/outputs/apk/release -name '*-arm64-v8a.apk' -print -quit)
-          cp "$apk" ../packaged/LX-B-vivo-direct-entry.apk
+          cp "$apk" ../packaged/LX-direct-apple-music-arm64.apk
       - name: Upload APK
         uses: actions/upload-artifact@v7
         with:
-          path: packaged/LX-B-vivo-direct-entry.apk
+          path: packaged/LX-direct-apple-music-arm64.apk
           if-no-files-found: error
           archive: false
           retention-days: 7

@@ -179,7 +179,7 @@ android {
     testBuildType "release"
     namespace "com.lxwalnut.music.mobile"
     defaultConfig {
-        applicationId "com.luna.music"
+        applicationId "com.apple.android.music"
         testInstrumentationRunner "com.lxwalnut.music.mobile.testing.MediaPlaybackSmoke"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
