@@ -11,16 +11,39 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup
+      - name: Restore repository release signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.MYAPP_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          test -n "$KEYSTORE_B64"
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/lx-apple-release.jks"
       - name: Build ARM64 APK
         env:
           DISABLE_SVG: 1
+          ORG_GRADLE_PROJECT_MYAPP_UPLOAD_KEY_ALIAS: ${{ secrets.MYAPP_UPLOAD_KEY_ALIAS }}
+          ORG_GRADLE_PROJECT_MYAPP_UPLOAD_STORE_PASSWORD: ${{ secrets.MYAPP_UPLOAD_STORE_PASSWORD }}
+          ORG_GRADLE_PROJECT_MYAPP_UPLOAD_KEY_PASSWORD: ${{ secrets.MYAPP_UPLOAD_KEY_PASSWORD }}
         run: |
           cd android
           sed -i '/^org.gradle.java.home=/d' gradle.properties
-          bash gradlew :app:assembleRelease -PreactNativeArchitectures=arm64-v8a -PMYAPP_UPLOAD_STORE_FILE=debug.keystore -PMYAPP_UPLOAD_KEY_ALIAS=androiddebugkey -PMYAPP_UPLOAD_STORE_PASSWORD=android -PMYAPP_UPLOAD_KEY_PASSWORD=android
+          bash gradlew :app:assembleRelease -PreactNativeArchitectures=arm64-v8a -PMYAPP_UPLOAD_STORE_FILE="$RUNNER_TEMP/lx-apple-release.jks"
           mkdir -p ../packaged
           apk=$(find app/build/outputs/apk/release -name '*-arm64-v8a.apk' -print -quit)
           cp "$apk" ../packaged/LX-direct-apple-music-arm64.apk
+      - name: Verify APK package and original release certificate
+        run: |
+          set -euo pipefail
+          aapt=$(find "$ANDROID_HOME/build-tools" -name aapt | sort -V | tail -1)
+          apksigner=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
+          apk=packaged/LX-direct-apple-music-arm64.apk
+          package=$("$aapt" dump badging "$apk" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")
+          test "$package" = com.apple.android.music
+          certs=$("$apksigner" verify --print-certs "$apk")
+          printf '%s\n' "$certs"
+          cert=$(printf '%s\n' "$certs" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+          test "$cert" = f0aac9b0480c8d2f1f1614de4e858cf21177de002307ca3998beecac1d23edfd
       - name: Upload APK
         uses: actions/upload-artifact@v7
         with:
@@ -28,3 +51,6 @@ jobs:
           if-no-files-found: error
           archive: false
           retention-days: 7
+      - name: Remove temporary signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/lx-apple-release.jks"
