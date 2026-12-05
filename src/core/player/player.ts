@@ -1,3 +1,4 @@
+import { traceColdPlayback } from '@/utils/traceColdPlayback'
 import { isExternalPlaybackControl } from '@/core/init/playback'
 import { setProgress as setRestoredProgress } from './progress'
 import {
@@ -659,8 +660,10 @@ export const setMusicUrl = (
     }
   }
 
+  traceColdPlayback('resolve_url_start')
   void getResolvedUrl()
     .then((result) => {
+      traceColdPlayback('resolve_url_done', `ok=${Boolean(result)}`)
       if (!result) {
         return
       }
@@ -690,6 +693,7 @@ export const setMusicUrl = (
           `WY_CLOUD event=play_submit song="${originalMusicInfo.name}" id=${originalMusicInfo.id} url=${result.url}`
         )
       }
+      traceColdPlayback('resource_submit')
       setResource(result.musicInfo, result.url, playerState.progress.nowPlayTime, () => (
         getPlayIntent() && playerState.playMusicInfo.musicInfo?.id === musicInfo.id
       ))

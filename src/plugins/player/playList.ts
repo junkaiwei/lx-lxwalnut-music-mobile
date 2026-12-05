@@ -1,3 +1,4 @@
+import { traceColdPlayback } from '@/utils/traceColdPlayback'
 import TrackPlayer, { State } from 'react-native-track-player'
 import { updateWidget } from '@/utils/nativeModules/musicWidget'
 import BackgroundTimer from 'react-native-background-timer'
@@ -279,9 +280,12 @@ const handlePlayMusic = async (
   const tracks = buildTracks(musicInfo, url)
   const track = tracks[0]
   const currentTrackIndex = await TrackPlayer.getCurrentTrack()
+  traceColdPlayback('track_enqueue_start')
   await TrackPlayer.add(tracks).then(() => list.push(...tracks))
+  traceColdPlayback('track_enqueued')
   const queue = (await TrackPlayer.getQueue()) as LX.Player.Track[]
   await TrackPlayer.skip(queue.findIndex((t) => t.id == track.id))
+  traceColdPlayback('track_selected')
 
   if (currentTrackIndex != null) await TrackPlayer.pause()
   if (!isTempTrack(track.id as string)) {
@@ -290,6 +294,7 @@ const handlePlayMusic = async (
       global.lx.restorePlayInfo = null
       await TrackPlayer.pause()
     } else if (shouldPlay()) {
+      traceColdPlayback('track_play_call')
       await TrackPlayer.play()
     }
   }

@@ -1,3 +1,4 @@
+import { traceColdPlayback } from '@/utils/traceColdPlayback'
 import { onAppLaunched } from '@/navigation/regLaunchedEvent'
 import { Alert } from 'react-native'
 import {
@@ -138,6 +139,7 @@ export default async (setting: LX.AppSetting) => {
     const adapter: UserApiAdapter = {}
     if (actions.includes('musicUrl')) {
       adapter.getMusicUrl = (songInfo, quality) => {
+        traceColdPlayback('script_url_request')
         const requestKey = requestId()
         return {
           canceleFn() {},
@@ -157,6 +159,7 @@ export default async (setting: LX.AppSetting) => {
             ) {
               throw new Error('invalid plugin URL response')
             }
+            traceColdPlayback('script_url_response')
             const extra =
               'extra' in data && data.extra && typeof data.extra === 'object' ? data.extra : null
             const qualityValue = extra && 'quality' in extra ? extra.quality : undefined
@@ -242,6 +245,7 @@ export default async (setting: LX.AppSetting) => {
       qualityList[source as LX.Source] = sourceInfo.qualitys
     }
     registerUserApiRuntime(apiId, apis, qualityList)
+    traceColdPlayback('script_ready', `default=${apiId === settingState.setting['common.apiSource']}`)
     global.state_event.apiSourceUpdated(apiId)
   }
 
@@ -280,5 +284,6 @@ export default async (setting: LX.AppSetting) => {
     }
   }
   const pluginsToLoad = list.filter((api) => configuredApiIds.has(api.id))
+  if (pluginsToLoad.length) traceColdPlayback('script_load_start', `count=${pluginsToLoad.length}`)
   void Promise.allSettled(pluginsToLoad.map((api) => setUserApi(api.id, false)))
 }
