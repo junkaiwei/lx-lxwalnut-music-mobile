@@ -192,7 +192,7 @@ public class MusicService extends MediaBrowserService {
             setSessionToken((MediaSession.Token) manager.getMetadata().getSession().getSessionToken().getToken());
             Log.i(Utils.LOG, "vivo browser connected directly to TrackPlayer");
         }
-        return new BrowserRoot("lx-vivo-probe", null);
+        return new BrowserRoot(getPackageName(), null);
     }
 
     @Override
