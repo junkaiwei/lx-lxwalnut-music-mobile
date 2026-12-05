@@ -49,7 +49,7 @@ public final class VivoCardProbeService extends MediaBrowserService {
             Intent trackPlayer = new Intent(this, MusicService.class).setAction(MusicService.BROWSER_BIND);
             bound = bindService(trackPlayer, trackPlayerConnection, BIND_AUTO_CREATE);
         }
-        return bound ? new BrowserRoot("lx-vivo-probe", null) : null;
+        return bound ? new BrowserRoot(getPackageName(), null) : null;
     }
 
     @Override
