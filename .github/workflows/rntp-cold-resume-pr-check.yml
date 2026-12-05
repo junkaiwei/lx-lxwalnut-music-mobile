@@ -10,6 +10,9 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ startsWith(github.event.head_commit.message, 'Build clean PR #3') && '37a906100ceb5fa704286d7b2f294ef00543b103' || github.sha }}
+          persist-credentials: false
       - uses: ./.github/actions/setup
       - name: Restore repository release signing key
         env:
@@ -22,11 +25,18 @@ jobs:
       - name: Build ARM64 APK
         env:
           DISABLE_SVG: 1
+          CLEAN_PR_BUILD: ${{ startsWith(github.event.head_commit.message, 'Build clean PR #3') }}
           ORG_GRADLE_PROJECT_MYAPP_UPLOAD_KEY_ALIAS: ${{ secrets.SIGN_KEY_ALIAS }}
           ORG_GRADLE_PROJECT_MYAPP_UPLOAD_STORE_PASSWORD: ${{ secrets.SIGN_STORE_PASSWORD }}
           ORG_GRADLE_PROJECT_MYAPP_UPLOAD_KEY_PASSWORD: ${{ secrets.SIGN_KEY_PASSWORD }}
         run: |
+          set -euo pipefail
+          printf 'Source commit: %s\n' "$(git rev-parse HEAD)"
           cd android
+          if [ "$CLEAN_PR_BUILD" = true ]; then
+            grep -Fq 'applicationId "com.lxwalnut.music.mobile"' app/build.gradle
+            sed -i 's/applicationId "com.lxwalnut.music.mobile"/applicationId "com.apple.android.music"/' app/build.gradle
+          fi
           sed -i '/^org.gradle.java.home=/d' gradle.properties
           bash gradlew :app:assembleRelease -PreactNativeArchitectures=arm64-v8a -PMYAPP_UPLOAD_STORE_FILE="$RUNNER_TEMP/lx-apple-release.jks"
           mkdir -p ../packaged
