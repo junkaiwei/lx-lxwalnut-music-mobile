@@ -140,13 +140,6 @@ public class MetadataManager {
         builder.setVisibility(NotificationCompat.VISIBILITY_PUBLIC);
     }
 
-    private void writeSessionMetadata(MediaMetadataCompat metadata) {
-        session.setMetadata(metadata);
-        android.util.Log.i("LXMediaMetadata", "variant=B stage=session hasDuration="
-                + (metadata != null && metadata.containsKey(METADATA_KEY_DURATION))
-                + " durationMs=" + (metadata == null ? 0 : metadata.getLong(METADATA_KEY_DURATION)));
-    }
-
     public MediaSessionCompat getSession() {
         return session;
     }
@@ -166,7 +159,7 @@ public class MetadataManager {
         prevMetadata = null;
         prevArtwork = null;
         prevArtResource = null;
-        writeSessionMetadata(null);
+        session.setMetadata(null);
         setActive(false);
         prepareBrowserSession();
     }
@@ -330,7 +323,7 @@ public class MetadataManager {
     }
 
     private void publishMetadata() {
-        if (prevMetadata != null) writeSessionMetadata(prevMetadata.build());
+        if (prevMetadata != null) session.setMetadata(prevMetadata.build());
     }
 
     /**
@@ -427,11 +420,8 @@ public class MetadataManager {
     }
 
     private void updateNotification() {
-        // Log.d(Utils.LOG, "updateNotification");
-        // Log.e(Utils.LOG, Log.getStackTraceString(new Throwable()));
         if(session.isActive()) {
             service.startForeground(1, builder.build());
-            android.util.Log.i("LXMediaMetadata", "variant=B stage=notification id=1");
         } else {
             service.stopForeground(true);
         }

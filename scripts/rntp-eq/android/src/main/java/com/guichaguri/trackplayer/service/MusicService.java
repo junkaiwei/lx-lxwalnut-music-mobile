@@ -133,7 +133,6 @@ public class MusicService extends MediaBrowserService {
             }
         }
         pendingCommands.add(command);
-        Log.d(Utils.LOG, "playback control source=session command=" + command);
         if (started) emit(CONTROL_EVENT, null);
         return true;
     }
@@ -186,7 +185,6 @@ public class MusicService extends MediaBrowserService {
             ensureManager();
             if (!started) manager.getMetadata().prepareBrowserSession();
             setSessionToken((MediaSession.Token) manager.getMetadata().getSession().getSessionToken().getToken());
-            Log.i(Utils.LOG, "vivo browser connected directly to TrackPlayer");
         }
         return new BrowserRoot(getPackageName(), null);
     }
@@ -230,7 +228,6 @@ public class MusicService extends MediaBrowserService {
                 return START_NOT_STICKY;
             }
             pendingCommands.add(command);
-            Log.d(Utils.LOG, "playback control source=" + (widget ? "widget" : "media") + " command=" + command);
         }
 
         if (!started) {
@@ -238,7 +235,6 @@ public class MusicService extends MediaBrowserService {
             ensureManager();
             started = true;
             running = true;
-            if (controlStartup) Log.d(Utils.LOG, "cold playback starting TrackPlayer headless task");
             startService(new Intent(this, TrackPlayerHeadlessService.class)
                     .putExtra(TrackPlayerHeadlessService.EXTERNAL_CONTROL, controlStartup));
         } else if (!media && !widget && !session) {

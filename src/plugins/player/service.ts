@@ -322,7 +322,6 @@ let draining = false
 let notified = false
 
 type PlaybackStartup = {
-  startedAt: number
   timer?: ReturnType<typeof setTimeout>
   requestedPlayback: boolean
   recovering: boolean
@@ -334,12 +333,10 @@ type PlaybackStartup = {
 
 let startup: PlaybackStartup | undefined
 
-const finishControl = async (keepService: boolean, reason: string) => {
+const finishControl = async (keepService: boolean) => {
   if (!startup) return
-  const elapsed = Date.now() - startup.startedAt
   clearTimeout(startup.timer)
   startup = undefined
-  playerLog.info(`external_playback stage=${reason} elapsed_ms=${elapsed}`)
   if (!keepService) {
     await updateWidget(
       playerState.musicInfo.name || '',
@@ -364,7 +361,7 @@ const armControlTimeout = (attempt: PlaybackStartup) => {
     const stopped = attempt.requestedPlayback ? pause() : Promise.resolve()
     attempt.cleanup = stopped
       .catch((error: unknown) => playerLog.warn(String(error)))
-      .then(() => finishControl(false, 'timeout'))
+      .then(() => finishControl(false))
       .catch((error: unknown) => playerLog.warn(String(error)))
     attempt.expire()
   }, 30000)
@@ -376,7 +373,6 @@ const beginControl = () => {
     expire = resolve
   })
   const attempt: PlaybackStartup = {
-    startedAt: Date.now(),
     requestedPlayback: false,
     recovering: false,
     expired: false,
@@ -405,7 +401,7 @@ const drainPlaybackControls = async () => {
         continue
       }
       if (!playerState.playMusicInfo.musicInfo) {
-        await finishControl(false, 'no_saved_track')
+        await finishControl(false)
         continue
       }
       let alreadyPlaying = false
@@ -448,12 +444,12 @@ const drainPlaybackControls = async () => {
         }
       }
       if (attempt.expired) await attempt.cleanup
-      else if (alreadyPlaying) await finishControl(true, 'already_playing')
-      else if (!getPlayIntent()) await finishControl(false, 'paused')
+      else if (alreadyPlaying) await finishControl(true)
+      else if (!getPlayIntent()) await finishControl(false)
     } while (notified)
   } catch (error) {
     playerLog.warn(`external_playback stage=initialization_failed reason=${String(error)}`)
-    await finishControl(false, 'failed').catch((cleanupError: unknown) => {
+    await finishControl(false).catch((cleanupError: unknown) => {
       playerLog.warn(`external_playback cleanup_failed reason=${String(cleanupError)}`)
     })
   } finally {
@@ -468,7 +464,7 @@ export default async (data?: { externalControl?: boolean }) => {
     DeviceEventEmitter.addListener('track-player-control', () => void drainPlaybackControls())
     TrackPlayer.addEventListener(TPEvent.PlaybackState, ({ state }) => {
       if (state === TPState.Playing && !startup?.expired) {
-        void finishControl(true, 'playing').catch((error: unknown) => playerLog.warn(String(error)))
+        void finishControl(true).catch((error: unknown) => playerLog.warn(String(error)))
       }
     })
   }
