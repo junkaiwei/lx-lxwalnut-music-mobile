@@ -234,6 +234,7 @@ public class MusicService extends HeadlessJsTaskService {
 
     @Override
     public void onTaskRemoved(Intent rootIntent) {
+        ColdPlaybackTrace.widgetLifecycle("task_removed_enter", "service_started=" + started);
         super.onTaskRemoved(rootIntent);
 
         if (manager == null || manager.shouldStopWithApp()) {

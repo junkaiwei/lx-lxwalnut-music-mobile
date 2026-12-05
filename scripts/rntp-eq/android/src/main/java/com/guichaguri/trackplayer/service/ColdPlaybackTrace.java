@@ -43,6 +43,12 @@ public final class ColdPlaybackTrace {
                 + " wall_ms=" + System.currentTimeMillis() + " " + detail);
     }
 
+    // A foreground UI session can be swiped away without a prior media-button attempt.
+    public static void widgetLifecycle(String stage, String detail) {
+        Log.i(TAG, "stage=" + stage + " t_ms=" + SystemClock.elapsedRealtime()
+                + " wall_ms=" + System.currentTimeMillis() + " " + detail);
+    }
+
     public static synchronized void initialized(boolean restored) {
         if (receivedAt < 0 || initializedAt >= 0) return;
         initializedAt = SystemClock.elapsedRealtime();

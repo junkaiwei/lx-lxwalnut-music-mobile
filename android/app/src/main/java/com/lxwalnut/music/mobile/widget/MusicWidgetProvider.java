@@ -22,6 +22,7 @@ import android.os.Looper;
 import android.util.Log;
 import android.widget.RemoteViews;
 
+import com.guichaguri.trackplayer.service.ColdPlaybackTrace;
 import com.guichaguri.trackplayer.service.MusicService;
 import com.lxwalnut.music.mobile.R;
 
@@ -175,6 +176,8 @@ public class MusicWidgetProvider extends AppWidgetProvider {
             AppWidgetManager manager = AppWidgetManager.getInstance(context);
             for (int id : manager.getAppWidgetIds(new ComponentName(context, MusicWidgetProvider.class))) {
                 updatePlayIcon(context, manager, id);
+                ColdPlaybackTrace.widgetLifecycle("widget_icon_submitted",
+                        "size=4x1 id=" + id + " is_playing=false");
             }
         }
         MusicWidgetProvider4x2.resetPlaybackState(context);
