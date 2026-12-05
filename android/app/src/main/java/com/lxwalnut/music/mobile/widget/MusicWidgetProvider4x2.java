@@ -19,11 +19,11 @@ import android.graphics.drawable.Drawable;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
-import android.os.Process;
 import android.util.Log;
 import android.widget.RemoteViews;
 
 import com.lxwalnut.music.mobile.BuildConfig;
+import com.guichaguri.trackplayer.service.MusicService;
 import com.lxwalnut.music.mobile.R;
 
 import java.io.InputStream;
@@ -41,11 +41,6 @@ public class MusicWidgetProvider4x2 extends AppWidgetProvider {
     public static final String ACTION_PREV = ACTION_PREFIX + "PREV";
     public static final String ACTION_NEXT = ACTION_PREFIX + "NEXT";
     public static final String ACTION_UPDATE_WIDGET = ACTION_PREFIX + "UPDATE";
-
-    // Internal actions to forward to JS to avoid loop
-    public static final String INTERNAL_ACTION_PLAY_PAUSE = ACTION_PREFIX + "INTERNAL_PLAY_PAUSE";
-    public static final String INTERNAL_ACTION_PREV = ACTION_PREFIX + "INTERNAL_PREV";
-    public static final String INTERNAL_ACTION_NEXT = ACTION_PREFIX + "INTERNAL_NEXT";
 
     private static final String PREFS_NAME = "MusicWidget4x2Prefs";
     private static final String KEY_TITLE = "widget_title";
@@ -66,15 +61,6 @@ public class MusicWidgetProvider4x2 extends AppWidgetProvider {
         }
     }
 
-    // Only our own process may drive playback through the widget buttons.
-    // APPWIDGET_UPDATE / ACTION_UPDATE_WIDGET come from the system and are never
-    // uid-checked; a signature-permission approach would block the system's own
-    // broadcasts, so the check lives here instead of in the manifest.
-    private boolean isTrustedControlSender() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return true;
-        return getSentFromUid() == Process.myUid();
-    }
-
     @Override
     public void onReceive(Context context, Intent intent) {
         super.onReceive(context, intent);
@@ -82,24 +68,12 @@ public class MusicWidgetProvider4x2 extends AppWidgetProvider {
         if (action == null) return;
 
         switch (action) {
-            case ACTION_PLAY_PAUSE:
-            case ACTION_PREV:
-            case ACTION_NEXT:
-                if (!isTrustedControlSender()) {
-                    Log.w(TAG, "dropped widget control action from uid=" + (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE ? getSentFromUid() : -1));
-                    break;
-                }
-                // Forward the action to the music service via INTERNAL broadcast
-                String internalAction = ACTION_PREFIX + "INTERNAL_" + action.substring(ACTION_PREFIX.length());
-                Intent serviceIntent = new Intent(internalAction);
-                serviceIntent.setPackage(context.getPackageName());
-                context.sendBroadcast(serviceIntent);
-                break;
             case ACTION_UPDATE_WIDGET:
                 String title = intent.getStringExtra("title");
                 String artist = intent.getStringExtra("artist");
                 String album = intent.getStringExtra("album");
-                boolean isPlaying = intent.getBooleanExtra("isPlaying", false);
+                // A queued JS widget update must not revive the stopped playback icon.
+                boolean isPlaying = MusicService.isRunning() && intent.getBooleanExtra("isPlaying", false);
                 String artworkUrl = intent.getStringExtra("artworkUrl");
                 double position = intent.getDoubleExtra("position", 0);
                 double duration = intent.getDoubleExtra("duration", 0);
@@ -174,9 +148,9 @@ public class MusicWidgetProvider4x2 extends AppWidgetProvider {
         }
 
         // Set button click intents
-        views.setOnClickPendingIntent(R.id.widget_btn_prev, getPendingIntent(context, ACTION_PREV));
-        views.setOnClickPendingIntent(R.id.widget_btn_play, getPendingIntent(context, ACTION_PLAY_PAUSE));
-        views.setOnClickPendingIntent(R.id.widget_btn_next, getPendingIntent(context, ACTION_NEXT));
+        views.setOnClickPendingIntent(R.id.widget_btn_prev, WidgetPlaybackReceiver.pendingIntent(context, "previous"));
+        views.setOnClickPendingIntent(R.id.widget_btn_play, WidgetPlaybackReceiver.pendingIntent(context, "toggle"));
+        views.setOnClickPendingIntent(R.id.widget_btn_next, WidgetPlaybackReceiver.pendingIntent(context, "next"));
 
         // Click on widget body to open the app
         Intent launchIntent = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
@@ -203,7 +177,7 @@ public class MusicWidgetProvider4x2 extends AppWidgetProvider {
     /**
      * Cheap partial update: only progress bar + play/pause icon (called on every progress sync)
      */
-    private void updateProgress(Context context, AppWidgetManager appWidgetManager, int appWidgetId) {
+    private static void updateProgress(Context context, AppWidgetManager appWidgetManager, int appWidgetId) {
         SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         boolean isPlaying = prefs.getBoolean(KEY_IS_PLAYING, false);
         long position = prefs.getLong(KEY_POSITION, 0);
@@ -216,10 +190,21 @@ public class MusicWidgetProvider4x2 extends AppWidgetProvider {
         appWidgetManager.partiallyUpdateAppWidget(appWidgetId, views);
     }
 
-    private void setProgress(RemoteViews views, long position, long duration) {
+    private static void setProgress(RemoteViews views, long position, long duration) {
         int max = (int) Math.max(duration, 1);
         int progress = (int) Math.max(position, 0);
         views.setProgressBar(R.id.widget_progress, max, progress, false);
+    }
+
+    static void resetPlaybackState(Context context) {
+        SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        if (prefs.getBoolean(KEY_IS_PLAYING, false)) {
+            prefs.edit().putBoolean(KEY_IS_PLAYING, false).apply();
+            AppWidgetManager manager = AppWidgetManager.getInstance(context);
+            for (int id : manager.getAppWidgetIds(new ComponentName(context, MusicWidgetProvider4x2.class))) {
+                updateProgress(context, manager, id);
+            }
+        }
     }
 
     private static Bitmap getDefaultRoundedArtwork(Context context, int sizePx, float radiusPx) {
@@ -323,12 +308,6 @@ public class MusicWidgetProvider4x2 extends AppWidgetProvider {
         });
     }
 
-    private PendingIntent getPendingIntent(Context context, String action) {
-        Intent intent = new Intent(context, MusicWidgetProvider4x2.class);
-        intent.setAction(action);
-        return PendingIntent.getBroadcast(context, action.hashCode(), intent,
-                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-    }
 
     /**
      * Safe equality check for potentially null strings
