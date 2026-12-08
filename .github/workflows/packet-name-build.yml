@@ -74,12 +74,35 @@ jobs:
             printf 'APK: %s\nExpected SHA-256: %s\nActual SHA-256: %s\n' "$apk" "$expected" "$actual"
             test "$actual" = "$expected"
           done
-      - name: Upload APKs
+      - name: Upload arm64-v8a APK
         uses: actions/upload-artifact@v7
         with:
           archive: false
-          name: ${{ env.APP_PACKAGE_NAME }}
-          path: android/app/build/outputs/apk/release/*.apk
+          path: android/app/build/outputs/apk/release/*-arm64-v8a.apk
+          if-no-files-found: error
+      - name: Upload armeabi-v7a APK
+        uses: actions/upload-artifact@v7
+        with:
+          archive: false
+          path: android/app/build/outputs/apk/release/*-armeabi-v7a.apk
+          if-no-files-found: error
+      - name: Upload universal APK
+        uses: actions/upload-artifact@v7
+        with:
+          archive: false
+          path: android/app/build/outputs/apk/release/*-universal.apk
+          if-no-files-found: error
+      - name: Upload x86 APK
+        uses: actions/upload-artifact@v7
+        with:
+          archive: false
+          path: android/app/build/outputs/apk/release/*-x86.apk
+          if-no-files-found: error
+      - name: Upload x86_64 APK
+        uses: actions/upload-artifact@v7
+        with:
+          archive: false
+          path: android/app/build/outputs/apk/release/*-x86_64.apk
           if-no-files-found: error
       - name: Remove temporary signing material
         if: always()
