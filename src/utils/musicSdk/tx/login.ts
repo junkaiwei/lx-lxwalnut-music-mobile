@@ -335,7 +335,7 @@ export const requestQQCredentialRenewal = async (cookie: string): Promise<QQRene
   let envelope
   if (webRefresh) {
     const payload = {
-      comm: { uin: 0, format: 'json', ct: 24, cv: 0, authst: musickey, tmeLoginType: 2 },
+      comm: { uin: 0, format: 'json', ct: 24, cv: 0, authst: musickey, tmeLoginType: loginType },
       req_0: {
         module: 'QQConnectLogin.LoginServer',
         method: 'QQLogin',

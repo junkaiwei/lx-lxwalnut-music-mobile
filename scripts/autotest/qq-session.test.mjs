@@ -337,7 +337,7 @@ test('web renewal uses the verified QQ request format and merges sparse or 72-ho
   const { comm, req_0: request } = JSON.parse(bodySent)
   assert.match(bodySent, new RegExp(`"uin":${id},`))
   assert.match(bodySent, new RegExp(`"musicid":${id},`))
-  assert.deepEqual(comm, { uin: Number(id), format: 'json', ct: 24, cv: 0, authst: 'fake-old', tmeLoginType: 2 })
+  assert.deepEqual(comm, { uin: Number(id), format: 'json', ct: 24, cv: 0, authst: 'fake-old', tmeLoginType: 7 })
   assert.equal(request.param.str_musicid, id)
   assert.equal(result.result, 'ok')
   const merged = parseQQCookieCredential(result.cookie)
@@ -347,6 +347,8 @@ test('web renewal uses the verified QQ request format and merges sparse or 72-ho
   assert.equal(merged.get('psrf_qqaccess_token'), 'fake-access')
   assert.equal(merged.get('misc'), 'x=y&z=1')
   assert.equal(merged.get('psrf_musickey_expiresAt'), '')
+  assert.equal((await requestQQCredentialRenewal(payload(id))).result, 'ok')
+  assert.equal(JSON.parse(bodySent).comm.tmeLoginType, 2)
   keyExpiresIn = 259200
   const timed = await requestQQCredentialRenewal(original)
   assert.equal(timed.result, 'ok')
