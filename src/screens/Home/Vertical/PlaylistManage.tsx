@@ -13,6 +13,7 @@ import { useI18n } from '@/lang'
 import { useSurface, useTheme } from '@/store/theme/hook'
 import { useMyList } from '@/store/list/hook'
 import { getListMusics } from '@/core/list'
+import { refreshQQPlaylists } from '@/core/qqPlaylists'
 import listState from '@/store/list/state'
 import { LIST_IDS } from '@/config/constant'
 import { getUserListOrigin, type MyListCategory } from '@/screens/Home/Views/Mylist/listCategory'
@@ -22,6 +23,7 @@ import { createStyle, toast } from '@/utils/tools'
 import Input from '@/components/common/Input'
 import wyApi from '@/utils/musicSdk/wy/user'
 import txUserApi from '@/utils/musicSdk/tx/user'
+import { captureQQSession, isCurrentQQAccount } from '@/utils/musicSdk/tx/qqSessionAccess'
 import {
   subscribePlaylist as kgCreatePlaylist,
   unsubscribePlaylist as kgDeletePlaylist,
@@ -29,7 +31,7 @@ import {
 } from '@/utils/musicSdk/kg/utils/api'
 import {
   addWySubscribedPlaylist,
-  setTxSubscribedPlaylists,
+  removeTxSubscribedPlaylist,
   setKgSubscribedPlaylists,
 } from '@/store/user/action'
 import settingState from '@/store/setting/state'
@@ -338,23 +340,15 @@ export const usePlaylistManage = ({
               })
             }
           } else if (source === 'tx') {
-            const result = await txUserApi.createPlaylist(name)
-            if (result?.success === false) throw new Error(t('create_failed'))
-            const playlists = await txUserApi.getUserPlaylists()
-            setTxSubscribedPlaylists(
-              playlists.map((p: any) => ({
-                id: `tx__${p.id}`,
-                name: p.name,
-                cover: p.cover,
-                songCount: p.songCount,
-                creator: { nickname: t('tx_music_name') },
-                dirid: p.dirid,
-                tid: p.tid,
-                desc: p.desc,
-                isFavorites: p.isFavorites,
-                isCollected: p.isCollected,
-              }))
-            )
+            const snapshot = captureQQSession()
+            await txUserApi.createPlaylist(name)
+            if (!isCurrentQQAccount(snapshot)) return
+            toast(t('playlist_created'))
+            void refreshQQPlaylists(snapshot).catch(() => {
+              if (isCurrentQQAccount(snapshot))
+                toast(t('list_update_error', { name: t('tx_music_name') }))
+            })
+            return
           } else {
             const userid = Number(/(?:^|;\s*)(?:userid|KugooID)=([^;]+)/.exec(cookie)?.[1] ?? 0)
             if (!userid) throw new Error(t('kg_cookie_missing_userid'))
@@ -402,13 +396,20 @@ export const usePlaylistManage = ({
           else if (source === 'tx') {
             const dirid = Number(info.dirid)
             if (!Number.isFinite(dirid) || dirid <= 0) throw new Error(t('missing_dirid'))
+            const snapshot = captureQQSession()
             await txUserApi.deletePlaylist(dirid)
+            if (!isCurrentQQAccount(snapshot)) return
+            removeTxSubscribedPlaylist(info.id, false)
           } else await kgDeletePlaylist(cookie, Number(info.listid))
           toast(t('playlist_deleted'))
         } else {
           if (source === 'wy') await wyApi.subPlaylist(numericId(info.id), false)
-          else if (source === 'tx') await txUserApi.favPlaylist(numericId(info.id), false)
-          else await kgDeletePlaylist(cookie, Number(info.listid))
+          else if (source === 'tx') {
+            const snapshot = captureQQSession()
+            await txUserApi.favPlaylist(numericId(info.id), false)
+            if (!isCurrentQQAccount(snapshot)) return
+            removeTxSubscribedPlaylist(info.id, true)
+          } else await kgDeletePlaylist(cookie, Number(info.listid))
           toast(t('music_uncollect_success'))
         }
       } catch (err: any) {

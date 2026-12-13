@@ -3,6 +3,7 @@ import { ScrollView, TouchableOpacity, View } from 'react-native'
 
 import Text from '@/components/common/Text'
 import { useMyList } from '@/store/list/hook'
+import { refreshQQCreatedPlaylists } from '@/core/qqPlaylists'
 import ListItem, { styles as listStyles } from './ListItem'
 import CreateUserList from './CreateUserList'
 import { useWindowSize } from '@/utils/hooks'
@@ -17,12 +18,10 @@ import {
   useKgSubscribedPlaylists,
 } from '@/store/user/hook.ts'
 import {
-  setTxSubscribedPlaylists,
   setKgSubscribedPlaylists,
   setWySubscribedPlaylists,
 } from '@/store/user/action'
 import wyUserApi from '@/utils/musicSdk/wy/user'
-import txUserApi from '@/utils/musicSdk/tx/user'
 import { getUserPlaylists as getKgUserPlaylists } from '@/utils/musicSdk/kg/utils/api'
 import settingState from '@/store/setting/state'
 import { log } from '@/utils/log'
@@ -128,20 +127,7 @@ export default ({
         } else if (type === 'tx') {
           const cookie = settingState.setting['common.tx_cookie']
           if (!cookie) return
-          const playlists = await txUserApi.getUserPlaylists()
-          const formatted = playlists.map((p: any) => ({
-            id: `tx__${p.id}`,
-            name: p.name,
-            cover: p.cover,
-            songCount: p.songCount,
-            creator: { nickname: 'QQ音乐' },
-            dirid: p.dirid,
-            tid: p.tid,
-            desc: p.desc,
-            isFavorites: p.isFavorites,
-            isCollected: p.isCollected,
-          }))
-          setTxSubscribedPlaylists(formatted)
+          await refreshQQCreatedPlaylists()
         } else if (type === 'kg') {
           const cookie = settingState.setting['common.kg_cookie']
           if (!cookie) return

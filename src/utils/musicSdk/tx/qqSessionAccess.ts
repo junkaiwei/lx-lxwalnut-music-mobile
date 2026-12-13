@@ -43,12 +43,13 @@ export const withQQBusinessAuth = async <Response>(
   snapshot: QQSessionSnapshot,
   readOnly: boolean,
   request: (cookie: string, session: QQSessionSnapshot) => Promise<Response>,
-  rejected: (response: Response) => boolean
+  rejected: (response: Response) => boolean,
+  { allowKeyRotation = readOnly } = {}
 ) => {
   if (!isCurrentQQSession(snapshot)) throw new QQAuthenticationError()
   const response = await request(snapshot.cookie, snapshot)
-  // A successful read may finish across our own key rotation, but not an account replacement.
-  if (readOnly ? !isCurrentQQAccount(snapshot) : !isCurrentQQSession(snapshot))
+  // Accept eligible responses across our own key rotation, without replaying a write.
+  if (allowKeyRotation ? !isCurrentQQAccount(snapshot) : !isCurrentQQSession(snapshot))
     throw new QQAuthenticationError()
   if (!rejected(response)) return response
 

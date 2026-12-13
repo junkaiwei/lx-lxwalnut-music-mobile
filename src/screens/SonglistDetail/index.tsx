@@ -12,6 +12,7 @@ import type { ListInfoItem } from '@/store/songlist/state'
 import { ListInfoContext } from './state'
 import ActionBar from './ActionBar'
 import syncSourceList from '@/core/syncSourceList'
+import { refreshQQPlaylists } from '@/core/qqPlaylists'
 import listState from '@/store/list/state'
 import CollectChoiceSheet, { type CollectChoiceSheetType } from '@/components/CollectChoiceSheet'
 import { findCollectedList, handleCollect } from './listAction'
@@ -32,12 +33,13 @@ import { useIsWyPlaylistSubscribed, useWySubscribedPlaylists, useWyUid } from '@
 import { useSettingValue } from '@/store/setting/hook'
 import wyApi from '@/utils/musicSdk/wy/user'
 import txUserApi from '@/utils/musicSdk/tx/user'
+import { captureQQSession, isCurrentQQAccount } from '@/utils/musicSdk/tx/qqSessionAccess'
 import kgUserApi from '@/utils/musicSdk/kg/user'
 import settingState from '@/store/setting/state'
 import {
   addWySubscribedPlaylist,
   removeWySubscribedPlaylist,
-  setTxSubscribedPlaylists,
+  removeTxSubscribedPlaylist,
 } from '@/store/user/action'
 import { COMPONENT_IDS } from '@/config/constant'
 import { type DetailInfo } from './state'
@@ -149,67 +151,10 @@ const ListHeader = ({
     [info.id, info.source]
   )
 
-  /** QQ subscribed playlists -> store mapping (same field shape as the My page / playlist manage) */
-  const mapTxPlaylists = useCallback(
-    (playlists: any[]) =>
-      playlists.map((p: any) => ({
-        id: `tx__${p.id}`,
-        name: p.name,
-        cover: p.cover,
-        songCount: p.songCount,
-        creator: { nickname: p.creator?.nickname ?? 'QQ音乐' },
-        dirid: p.dirid,
-        tid: p.tid,
-        desc: p.desc,
-        isFavorites: p.isFavorites,
-        isCollected: p.isCollected,
-      })),
-    []
-  )
-
-  /**
-   * Pull QQ subscribed playlists once (self-created + collected), write them back to the store,
-   * and verify whether one playlist really is collected.
-   *
-   * 2026-11-05 fix for "collect on QQ succeeds but verification never finds it":
-   * `txUserApi.getUserPlaylists()` hits `fcg_user_created_diss`, i.e. self-created playlists only,
-   * which never contain somebody else's playlist, so a lookup there always comes back empty.
-   * The collected list must come from `getFavPlaylists()` (`PlaylistFavRead`, the pair of
-   * `favPlaylist`).
-   * @returns whether the playlist was found in the collected list
-   */
-  const syncTxPlaylists = useCallback(
-    async (expectPlaylistId?: number) => {
-      const [created, fav] = await Promise.all([
-        txUserApi.getUserPlaylists().catch((err: any) => {
-          console.warn(`[ACCOUNT] favlist_created_failed platform=tx reason=${err?.message ?? err}`)
-          return [] as any[]
-        }),
-        txUserApi.getFavPlaylists(1, 200).catch((err: any) => {
-          console.warn(`[ACCOUNT] favlist_fav_failed platform=tx reason=${err?.message ?? err}`)
-          return { list: [] as any[], total: 0 }
-        }),
-      ])
-      const favList: any[] = (fav as any)?.list ?? []
-      // Merge back: self-created (isCollected=false) + collected (isCollected=true)
-      const mapped = mapTxPlaylists([...(created ?? []), ...favList])
-      setTxSubscribedPlaylists(mapped)
-
-      let found = false
-      if (expectPlaylistId != null) {
-        found = favList.some((p) => String(p.id) === String(expectPlaylistId))
-        console.log(
-          `[ACCOUNT] fav_verify platform=tx playlistId=${expectPlaylistId} created=${(created ?? []).length} fav_total=${(fav as any)?.total ?? favList.length} found_in_fav=${found}`
-        )
-      } else {
-        console.log(
-          `[ACCOUNT] favlist_synced platform=tx created=${(created ?? []).length} fav=${favList.length}`
-        )
-      }
-      return found
-    },
-    [mapTxPlaylists]
-  )
+  const syncTxPlaylists = useCallback(async (playlistId: number) => {
+    const playlists = await refreshQQPlaylists()
+    return playlists?.some((p) => p.isCollected && String(p.tid) === String(playlistId))
+  }, [])
 
   /*
     Show the real collected state when the playlist opens. It used to live only in this
@@ -223,7 +168,7 @@ const ListHeader = ({
     let cancelled = false
     void syncTxPlaylists(numericId)
       .then((collected) => {
-        if (cancelled) return
+        if (cancelled || collected == null) return
         console.log(
           `[ACCOUNT] fav_state_hydrated platform=tx playlistId=${numericId} collected=${collected}`
         )
@@ -250,27 +195,34 @@ const ListHeader = ({
       console.log(
         `[ACCOUNT] fav_request platform=tx playlistId=${numericId} isFav=${newSubState} cookie_len=${String(txCookie).length}`
       )
+      const snapshot = captureQQSession()
       txUserApi
         .favPlaylist(numericId, newSubState)
         .then(async (res: any) => {
+          if (!isCurrentQQAccount(snapshot)) return
           console.log(
             `[ACCOUNT] fav_ok platform=tx playlistId=${numericId} isFav=${newSubState} server=${JSON.stringify(res)}`
           )
           setTxKgSubscribed(newSubState)
-          // Verify after writing: pull the subscribed list once (which also refreshes the My page)
-          // and check that the playlist really is collected.
+          if (!newSubState) {
+            removeTxSubscribedPlaylist(String(numericId), true)
+            toast('已取消收藏')
+            return
+          }
+          // Check that QQ actually adds the playlist to the collected list.
           try {
             const found = await syncTxPlaylists(numericId)
-            if (newSubState && !found) {
+            if (found == null) return
+            if (!found) {
               toast('接口返回成功，但 QQ 收藏列表里没找到这个歌单', 'long')
             } else {
-              toast(newSubState ? '已收藏到 QQ 音乐' : '已取消收藏')
+              toast('已收藏到 QQ 音乐')
             }
           } catch (verifyErr: any) {
             console.warn(
               `[ACCOUNT] fav_verify_failed platform=tx reason=${verifyErr?.message ?? verifyErr}`
             )
-            toast(newSubState ? '已收藏到 QQ 音乐' : '已取消收藏')
+            if (isCurrentQQAccount(snapshot)) toast('已收藏到 QQ 音乐')
           }
         })
         .catch((err: any) => {

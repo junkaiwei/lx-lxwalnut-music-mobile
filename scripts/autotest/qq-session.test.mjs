@@ -422,7 +422,7 @@ test('QQ Cookie header is injected once and only for the genuine HTTPS authority
 })
 
 test('web identity accepts only an authenticated self-profile response, not an empty success envelope', async () => {
-  const cookie = payload('90071992547409931234')
+  const cookie = payload('90071992547409931234') + '; login_type=1; tmeLoginType=2'
   let body = { code: 0 }
   let wire
   const { default: user } = load('src/utils/musicSdk/tx/user.ts', {
@@ -455,6 +455,7 @@ test('web identity accepts only an authenticated self-profile response, not an e
   assert.equal(profile.uin, '90071992547409931234')
   assert.equal(profile.name, 'Sample')
   assert.match(wire, /"uin":90071992547409931234/)
+  assert.equal(JSON.parse(wire).comm.tmeLoginType, 2)
   body.req_0.data.info.uin = '12'
   await assert.rejects(user.getUserInfo(cookie), QQAuthenticationError)
 })
@@ -476,4 +477,297 @@ test('simultaneous foreground no-op never skips startup validation; early failed
   q.advance(QQ_RETRY_BACKOFF)
   await q.run('foreground')
   assert.equal(q.calls.length, 2)
+})
+
+test('QQ library requests keep the legacy login type when the web renewal type differs', async () => {
+  const cookie = payload('12345', 'fake-key', NOW) + '; login_type=1; tmeLoginType=2'
+  const access = businessAccess(harness({ original: cookie }))
+  const calls = []
+  const signedBodies = []
+  const { default: user } = load('src/utils/musicSdk/tx/user.ts', {
+    '../../request': {
+      httpFetch: (_, { body, headers }) => {
+        assert.equal(headers.Cookie, cookie)
+        assert.ok(signedBodies.includes(JSON.stringify(body)))
+        calls.push([body.req_0.method, body.comm.tmeLoginType])
+        const data =
+          body.req_0.method === 'GetPlaylistByUin'
+            ? {
+                v_playlist: [
+                  { tid: 99, dirId: 201, dirName: 'Liked', songCount: 1 },
+                  { tid: 50, dirId: 10, dirName: 'Created', songCount: 1 },
+                ],
+              }
+            : { songlist: [{ id: 42, title: 'Track' }], dirinfo: { songCount: 1 } }
+        return {
+          promise: Promise.resolve({ statusCode: 200, body: { code: 0, req_0: { code: 0, data } } }),
+        }
+      },
+    },
+    './utils/crypto': {
+      zzcSign: async (text) => {
+        signedBodies.push(text)
+        return 'fake-sign'
+      },
+    },
+    '@/utils/log': {},
+    '@/utils/accountInfo': {},
+    './login': { parseQQCookieCredential },
+    './qqCookie': txCookieModule,
+    './qqSessionAccess': access,
+    './qqAuthRequest': {},
+    './musicSearch': {},
+  })
+  const playlists = await user.getUserPlaylists()
+  const liked = await user.getFavSongs()
+  assert.deepEqual(calls, [
+    ['GetPlaylistByUin', 1],
+    ['CgiGetDiss', 1],
+  ])
+  assert.equal(playlists.find((p) => p.isFavorites).name, 'Liked')
+  assert.equal(playlists.find((p) => !p.isFavorites).name, 'Created')
+  assert.equal(liked.list[0].mid, '42')
+})
+
+const loadQQPlaylistDetail = (mode, data, reqCode = 0) => {
+  const requests = []
+  const cookie = mode === 'signed' ? 'uin=12345; qqmusic_key=fake' : 'uin=12345; skey=fake'
+  const envelope = { code: reqCode, data }
+  const { default: sdk } = load(
+    'src/utils/musicSdk/tx/songList.js',
+    {
+      './user': {
+        sendSignedRequest: async () => {
+          requests.push('signed')
+          return { code: 0, req_0: envelope }
+        },
+      },
+      './login': { parseQQCookieCredential },
+      '../../request': {
+        httpFetch: (_url, options) => {
+          const legacy = Boolean(options.body?.req_1)
+          requests.push(legacy ? 'legacy' : 'web')
+          const body = legacy
+            ? { code: 0, req_1: envelope }
+            : { code: 0, req_0: mode === 'legacy' ? { code: 4 } : envelope }
+          return { promise: Promise.resolve({ statusCode: 200, body }) }
+        },
+      },
+      '../../index': { decodeName: (s) => s, formatPlayTime: () => '', formatPlayCount: () => '' },
+      '../utils': { pickAuthorAvatar: () => '', formatSingerName: () => '' },
+      './quality_detail': {
+        getBatchMusicQualityInfo: (songs) => {
+          assert.ok(songs.length, 'Empty playlists must not fetch song quality')
+          return { promise: Promise.resolve({}) }
+        },
+      },
+      '@/store/setting/state': { setting: { 'common.tx_cookie': cookie } },
+      './qqCookie': txCookieModule,
+      './qqSessionAccess': {},
+      '@/utils/log': { log: { warn: () => {} } },
+    },
+    { console: { log: () => {} } }
+  )
+  return { sdk, requests }
+}
+
+for (const mode of ['signed', 'web', 'legacy']) {
+  test(`QQ ${mode} opens a confirmed empty playlist without reporting failure`, async () => {
+    const { sdk, requests } = loadQQPlaylistDetail(mode, {
+      songlist: [],
+      total_song_num: mode === 'web' ? '0' : 0,
+      dirinfo: { title: 'Empty playlist' },
+    })
+    const playlist = await sdk.getListDetail('987654', 1)
+    assert.equal(playlist.list.length, 0)
+    assert.equal(playlist.total, 0)
+    assert.equal(playlist.info.name, 'Empty playlist')
+    assert.deepEqual(requests, mode === 'legacy' ? ['web', 'legacy'] : [mode])
+  })
+}
+
+test('QQ does not report an empty playlist when songs were expected or the request failed', async () => {
+  for (const mode of ['signed', 'web', 'legacy']) {
+    for (const [data, code] of [
+      [{ songlist: [], total_song_num: 10 }, 0],
+      [{ total_song_num: 0 }, 0],
+      [{ songlist: [], total_song_num: 0 }, 4],
+    ]) {
+      const { sdk } = loadQQPlaylistDetail(mode, data, code)
+      await assert.rejects(sdk.getListDetail('987654', 1), /获取QQ歌单详情失败/)
+    }
+  }
+})
+
+test('QQ keeps the original song mapping for a populated playlist', async () => {
+  const { sdk, requests } = loadQQPlaylistDetail('signed', {
+    songlist: [{ id: 42, mid: 'track-42', title: 'One track', album: { name: '', mid: '' } }],
+    total_song_num: 1,
+    dirinfo: { title: 'Populated playlist' },
+  })
+  const playlist = await sdk.getListDetail('987654', 1)
+  assert.equal(playlist.total, 1)
+  assert.equal(playlist.list[0].songId, 42)
+  assert.deepEqual(requests, ['signed'])
+})
+
+const playlistStore = (q, user, initial = []) => {
+  const events = []
+  const { default: state } = load('src/store/user/state.ts', {})
+  state.tx_subscribed_playlists = initial
+  const actions = load(
+    'src/store/user/action.ts',
+    { './state': { __esModule: true, default: state } },
+    { global: { state_event: { txSubscribedPlaylistsChanged: () => events.push(true) } } }
+  )
+  const core = load('src/core/qqPlaylists.ts', {
+    '@/store/user/action': actions,
+    '@/store/user/state': { __esModule: true, default: state },
+    '@/utils/musicSdk/tx/user': { __esModule: true, default: user },
+    '@/utils/musicSdk/tx/qqSessionAccess': businessAccess(q),
+  })
+  return { ...core, ...actions, state, events }
+}
+
+test('refresh after QQ playlist creation includes both groups and reads all favorite pages', async () => {
+  const pages = []
+  const local = playlistStore(harness(), {
+    getUserPlaylists: async () => [{ id: '10', isCollected: false, name: 'New playlist' }],
+    getFavPlaylists: async (page, size) => {
+      pages.push([page, size])
+      return { list: [{ id: String(20 + page), isCollected: true }], hasMore: page === 1, total: 2 }
+    },
+  })
+  await local.refreshQQPlaylists()
+  assert.deepEqual(pages, [
+    [1, 200],
+    [2, 200],
+  ])
+  assert.deepEqual(Array.from(local.state.tx_subscribed_playlists, (p) => p.id), [
+    'tx__10',
+    'tx__21',
+    'tx__22',
+  ])
+  assert.equal(local.events.length, 1)
+})
+
+test('created-only refresh and a failed complete refresh keep existing QQ favorites', async () => {
+  const favorite = { id: 'tx__23', isCollected: true }
+  const local = playlistStore(
+    harness(),
+    {
+      getUserPlaylists: async () => [{ id: '12', isCollected: false }],
+      getFavPlaylists: async () => {
+        throw new Error('connection failed')
+      },
+    },
+    [favorite]
+  )
+  await local.refreshQQCreatedPlaylists()
+  const existing = local.state.tx_subscribed_playlists
+  assert.equal(existing[1], favorite)
+  await assert.rejects(local.refreshQQPlaylists(), /connection failed/)
+  assert.equal(local.state.tx_subscribed_playlists, existing)
+  assert.equal(local.events.length, 1)
+})
+
+test('late QQ playlist refresh does not publish data from an account that was replaced', async () => {
+  const q = harness()
+  const created = pause()
+  const local = playlistStore(q, {
+    getUserPlaylists: () => created.promise,
+    getFavPlaylists: async () => ({ list: [], total: 0 }),
+  })
+  const refresh = local.refreshQQPlaylists()
+  q.replace(payload('23456'))
+  created.resolve([{ id: '12', isCollected: false }])
+  assert.equal(await refresh, undefined)
+  assert.equal(local.state.tx_subscribed_playlists.length, 0)
+  assert.equal(local.events.length, 0)
+})
+
+test('deleting or uncollecting a QQ playlist updates the intended group and notifies the UI', () => {
+  const folder = { id: 'tx__12', isCollected: false }
+  const collected = { id: 'tx__12', isCollected: true }
+  const liked = { id: 'tx__99', isCollected: false, isFavorites: true }
+  const local = playlistStore(harness(), {}, [folder, collected, liked])
+  local.removeTxSubscribedPlaylist('12', false)
+  assert.deepEqual(Array.from(local.state.tx_subscribed_playlists), [collected, liked])
+  local.removeTxSubscribedPlaylist('tx__12', true)
+  assert.deepEqual(Array.from(local.state.tx_subscribed_playlists), [liked])
+  local.removeTxSubscribedPlaylist('12', true)
+  assert.equal(local.events.length, 2)
+})
+
+const pendingPlaylistWrite = (q) => {
+  const sent = pause()
+  const reply = pause()
+  const calls = []
+  const log = { warn() {}, error() {} }
+  const { default: user } = load('src/utils/musicSdk/tx/user.ts', {
+    '../../request': {
+      httpFetch: (_, { body }) => {
+        calls.push(body.req_0.method)
+        sent.resolve()
+        return { promise: reply.promise }
+      },
+    },
+    './utils/crypto': { zzcSign: async () => 'fake-sign' },
+    '@/utils/log': { log, txLog: log },
+    '@/utils/accountInfo': {},
+    './login': { parseQQCookieCredential },
+    './qqCookie': txCookieModule,
+    './qqSessionAccess': businessAccess(q),
+    './qqAuthRequest': {},
+    './musicSearch': {},
+  })
+  return { user, sent, reply, calls }
+}
+
+const writeReply = (businessCode = 0) => ({
+  statusCode: 200,
+  body: { code: 0, req_0: { code: 0, data: { retCode: businessCode, result: businessCode } } },
+})
+
+for (const [method, run] of [
+  ['AddPlaylist', (user) => user.createPlaylist('new')],
+  ['DelPlaylist', (user) => user.deletePlaylist(10)],
+  ['CancelFavPlaylist', (user) => user.favPlaylist(12, false)],
+]) {
+  test(`QQ ${method} accepts a successful in-flight response after same-account renewal, once`, async () => {
+    const q = harness()
+    const original = q.observe()
+    const { user, sent, reply, calls } = pendingPlaylistWrite(q)
+    const result = run(user)
+    await sent.promise
+    assert.equal((await q.run('hourly')).rotated, true)
+    assert.equal(q.observe().accountVersion, original.accountVersion)
+    reply.resolve(writeReply())
+    assert.equal((await result).success, true)
+    assert.deepEqual(calls, [method])
+  })
+}
+
+test('reply to QQ playlist creation is discarded after switching away and back', async () => {
+  const q = harness()
+  const { user, sent, reply, calls } = pendingPlaylistWrite(q)
+  const result = user.createPlaylist('new')
+  await sent.promise
+  q.replace(payload('23456'))
+  q.replace(payload())
+  reply.resolve(writeReply())
+  await assert.rejects(result, QQAuthenticationError)
+  assert.deepEqual(calls, ['AddPlaylist'])
+})
+
+test('QQ playlist write rejected by the server after renewal is not replayed', async () => {
+  const q = harness()
+  const { user, sent, reply, calls } = pendingPlaylistWrite(q)
+  const result = user.deletePlaylist(10)
+  await sent.promise
+  assert.equal((await q.run('hourly')).rotated, true)
+  reply.resolve(writeReply(1000))
+  await assert.rejects(result, QQAuthenticationError)
+  assert.deepEqual(calls, ['DelPlaylist'])
+  assert.equal(q.calls.length, 1)
 })
