@@ -1,6 +1,6 @@
 import txUser from '@/utils/musicSdk/tx/user'
 import { readQQCookie } from '@/utils/musicSdk/tx/qqCookie'
-import { captureQQSession, isCurrentQQAccount } from '@/utils/musicSdk/tx/qqSessionAccess'
+import { captureQQSession, isCurrentQQSession } from '@/utils/musicSdk/tx/qqSessionAccess'
 import {
   setTxLikedSongs,
   setTxSubscribedAlbums,
@@ -9,12 +9,13 @@ import {
 import { devLog } from '@/utils/log'
 
 let account = ''
-let lastStartedAccount = -1
+let lastStartedVersion = -1
 
 export const refreshQQUserData = () => {
   const snapshot = captureQQSession()
-  if (snapshot.accountVersion === lastStartedAccount) return
-  lastStartedAccount = snapshot.accountVersion
+  // A rotated cookie can recover a failed initial load without changing accounts.
+  if (snapshot.version === lastStartedVersion) return
+  lastStartedVersion = snapshot.version
   const { kind, musicid } = readQQCookie(snapshot.cookie)
   const nextAccount = musicid ? `${kind}:${musicid}` : ''
   if (nextAccount !== account) {
@@ -26,17 +27,17 @@ export const refreshQQUserData = () => {
   if (!snapshot.cookie) return
 
   const failed = (scope: string) => {
-    if (isCurrentQQAccount(snapshot))
+    if (isCurrentQQSession(snapshot))
       devLog(`ACCOUNT data_refresh platform=tx scope=${scope} result=failed`)
   }
   void (async () => {
     const mids: string[] = []
     let page = 1
-    while (isCurrentQQAccount(snapshot)) {
+    while (isCurrentQQSession(snapshot)) {
       const result = await txUser.getFavSongs(page++, 100)
       mids.push(...(result.list ?? []).map((song: { mid: string }) => song.mid))
       if (!result.hasMore) {
-        if (isCurrentQQAccount(snapshot)) setTxLikedSongs(mids)
+        if (isCurrentQQSession(snapshot)) setTxLikedSongs(mids)
         return
       }
     }
@@ -44,13 +45,13 @@ export const refreshQQUserData = () => {
   void txUser
     .getAllFavAlbums()
     .then((albums) => {
-      if (isCurrentQQAccount(snapshot)) setTxSubscribedAlbums(albums)
+      if (isCurrentQQSession(snapshot)) setTxSubscribedAlbums(albums)
     })
     .catch(() => failed('albums'))
   void txUser
     .getUserPlaylists()
     .then((playlists) => {
-      if (!isCurrentQQAccount(snapshot)) return
+      if (!isCurrentQQSession(snapshot)) return
       setTxSubscribedPlaylists(
         playlists.map((p: any) => ({
           id: `tx__${p.id}`,
