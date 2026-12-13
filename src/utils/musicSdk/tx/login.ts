@@ -335,7 +335,7 @@ export const requestQQCredentialRenewal = async (cookie: string): Promise<QQRene
   let envelope
   if (webRefresh) {
     const payload = {
-      comm: { uin: musicid, format: 'json', ct: 24, cv: 0, tmeLoginType: loginType },
+      comm: { uin: 0, format: 'json', ct: 24, cv: 0, authst: musickey, tmeLoginType: 2 },
       req_0: {
         module: 'QQConnectLogin.LoginServer',
         method: 'QQLogin',
@@ -355,11 +355,9 @@ export const requestQQCredentialRenewal = async (cookie: string): Promise<QQRene
         },
       },
     }
-    // The wire field is a JSON integer; serialize validated decimal digits without a Number conversion.
-    const { statusCode, body } = await postQQAuth(
-      cookie,
-      JSON.stringify(payload).replace('"musicid":0', `"musicid":${decimalId}`)
-    )
+    // QQ expects numeric IDs on the wire, but a Number conversion can round long IDs.
+    const requestBody = JSON.stringify(payload).replace(/"(uin|musicid)":0/g, (_, field) => `"${field}":${decimalId}`)
+    const { statusCode, body } = await postQQAuth(cookie, requestBody)
     if (statusCode === 200 && body?.code === 0) envelope = body.req_0
     else if (statusCode === 200 && body?.code === 1000) envelope = { code: 1000 }
   } else {

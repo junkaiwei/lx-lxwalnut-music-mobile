@@ -299,8 +299,9 @@ test('business rejection from an old A request cannot affect the new A session',
   assert.equal(q.calls.length, 0)
 })
 
-test('web renewal wire preserves full decimal ID and sparse credential fields; bad outer code is rejected', async () => {
+test('web renewal uses the verified QQ request format and merges sparse or 72-hour credentials', async () => {
   let responseCode = 0
+  let keyExpiresIn
   let bodySent = ''
   const logs = []
   const { requestQQCredentialRenewal } = load('src/utils/musicSdk/tx/login.ts', {
@@ -321,6 +322,7 @@ test('web renewal wire preserves full decimal ID and sparse credential fields; b
               data: {
                 musickey: 'fake-new',
                 musickeyCreateTime: NOW / 1000,
+                keyExpiresIn,
                 refresh_token: 'fake-new-refresh==&x=1',
               },
             },
@@ -330,10 +332,13 @@ test('web renewal wire preserves full decimal ID and sparse credential fields; b
     },
   })
   const id = '90071992547409931234'
-  const original = payload(id) + '; misc=x=y&z=1; psrf_musickey_expiresAt=1700002000'
+  const original = payload(id) + '; tmeLoginType=7; misc=x=y&z=1; psrf_musickey_expiresAt=1700002000'
   const result = await requestQQCredentialRenewal(original)
+  const { comm, req_0: request } = JSON.parse(bodySent)
+  assert.match(bodySent, new RegExp(`"uin":${id},`))
   assert.match(bodySent, new RegExp(`"musicid":${id},`))
-  assert.equal(JSON.parse(bodySent).req_0.param.str_musicid, id)
+  assert.deepEqual(comm, { uin: Number(id), format: 'json', ct: 24, cv: 0, authst: 'fake-old', tmeLoginType: 2 })
+  assert.equal(request.param.str_musicid, id)
   assert.equal(result.result, 'ok')
   const merged = parseQQCookieCredential(result.cookie)
   assert.equal(merged.musickey, 'fake-new')
@@ -342,6 +347,10 @@ test('web renewal wire preserves full decimal ID and sparse credential fields; b
   assert.equal(merged.get('psrf_qqaccess_token'), 'fake-access')
   assert.equal(merged.get('misc'), 'x=y&z=1')
   assert.equal(merged.get('psrf_musickey_expiresAt'), '')
+  keyExpiresIn = 259200
+  const timed = await requestQQCredentialRenewal(original)
+  assert.equal(timed.result, 'ok')
+  assert.equal(parseQQCookieCredential(timed.cookie).get('psrf_musickey_expiresAt'), String(NOW / 1000 + 259200))
   assert.ok(!logs.join('\n').includes('fake-new'))
   responseCode = 1000
   assert.equal((await requestQQCredentialRenewal(original)).result, 'rejected')
