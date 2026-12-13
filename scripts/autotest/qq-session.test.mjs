@@ -528,3 +528,85 @@ test('QQ library requests keep the legacy login type when the web renewal type d
   assert.equal(playlists.find((p) => !p.isFavorites).name, 'Created')
   assert.equal(liked.list[0].mid, '42')
 })
+
+const loadQQPlaylistDetail = (mode, data, reqCode = 0) => {
+  const requests = []
+  const cookie = mode === 'signed' ? 'uin=12345; qqmusic_key=fake' : 'uin=12345; skey=fake'
+  const envelope = { code: reqCode, data }
+  const { default: sdk } = load(
+    'src/utils/musicSdk/tx/songList.js',
+    {
+      './user': {
+        sendSignedRequest: async () => {
+          requests.push('signed')
+          return { code: 0, req_0: envelope }
+        },
+      },
+      './login': { parseQQCookieCredential },
+      '../../request': {
+        httpFetch: (_url, options) => {
+          const legacy = Boolean(options.body?.req_1)
+          requests.push(legacy ? 'legacy' : 'web')
+          const body = legacy
+            ? { code: 0, req_1: envelope }
+            : { code: 0, req_0: mode === 'legacy' ? { code: 4 } : envelope }
+          return { promise: Promise.resolve({ statusCode: 200, body }) }
+        },
+      },
+      '../../index': { decodeName: (s) => s, formatPlayTime: () => '', formatPlayCount: () => '' },
+      '../utils': { pickAuthorAvatar: () => '', formatSingerName: () => '' },
+      './quality_detail': {
+        getBatchMusicQualityInfo: (songs) => {
+          assert.ok(songs.length, 'Empty playlists must not fetch song quality')
+          return { promise: Promise.resolve({}) }
+        },
+      },
+      '@/store/setting/state': { setting: { 'common.tx_cookie': cookie } },
+      './qqCookie': txCookieModule,
+      './qqSessionAccess': {},
+      '@/utils/log': { log: { warn: () => {} } },
+    },
+    { console: { log: () => {} } }
+  )
+  return { sdk, requests }
+}
+
+for (const mode of ['signed', 'web', 'legacy']) {
+  test(`QQ ${mode} opens a confirmed empty playlist without reporting failure`, async () => {
+    const { sdk, requests } = loadQQPlaylistDetail(mode, {
+      songlist: [],
+      total_song_num: mode === 'web' ? '0' : 0,
+      dirinfo: { title: 'Empty playlist' },
+    })
+    const playlist = await sdk.getListDetail('987654', 1)
+    assert.equal(playlist.list.length, 0)
+    assert.equal(playlist.total, 0)
+    assert.equal(playlist.info.name, 'Empty playlist')
+    assert.deepEqual(requests, mode === 'legacy' ? ['web', 'legacy'] : [mode])
+  })
+}
+
+test('QQ does not report an empty playlist when songs were expected or the request failed', async () => {
+  for (const mode of ['signed', 'web', 'legacy']) {
+    for (const [data, code] of [
+      [{ songlist: [], total_song_num: 10 }, 0],
+      [{ total_song_num: 0 }, 0],
+      [{ songlist: [], total_song_num: 0 }, 4],
+    ]) {
+      const { sdk } = loadQQPlaylistDetail(mode, data, code)
+      await assert.rejects(sdk.getListDetail('987654', 1), /获取QQ歌单详情失败/)
+    }
+  }
+})
+
+test('QQ keeps the original song mapping for a populated playlist', async () => {
+  const { sdk, requests } = loadQQPlaylistDetail('signed', {
+    songlist: [{ id: 42, mid: 'track-42', title: 'One track', album: { name: '', mid: '' } }],
+    total_song_num: 1,
+    dirinfo: { title: 'Populated playlist' },
+  })
+  const playlist = await sdk.getListDetail('987654', 1)
+  assert.equal(playlist.total, 1)
+  assert.equal(playlist.list[0].songId, 42)
+  assert.deepEqual(requests, ['signed'])
+})
