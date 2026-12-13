@@ -49,7 +49,8 @@ const buildAuthComm = (cookie: string, base: Record<string, unknown> = {}) => {
   if (credential) {
     comm.qq = String(credential.musicid)
     comm.authst = credential.musickey
-    comm.tmeLoginType = credential.loginType
+    // Signed library requests use the legacy account type, not the web login type.
+    comm.tmeLoginType = Number(credential.get('login_type') || 0)
   }
   return comm
 }
@@ -88,7 +89,7 @@ export default {
       const device = native ? createQQDevice() : undefined
       const comm = device
         ? buildQQComm(device, await getQQQimei(device), { musicid, musickey, loginType })
-        : { ...buildAuthComm(cookie), uin: musicid, cv: 0, format: 'json' }
+        : { ...buildAuthComm(cookie), uin: musicid, cv: 0, format: 'json', tmeLoginType: loginType }
       const payload = {
         comm,
         req_0: native

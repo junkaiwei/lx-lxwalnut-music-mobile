@@ -422,7 +422,7 @@ test('QQ Cookie header is injected once and only for the genuine HTTPS authority
 })
 
 test('web identity accepts only an authenticated self-profile response, not an empty success envelope', async () => {
-  const cookie = payload('90071992547409931234')
+  const cookie = payload('90071992547409931234') + '; login_type=1; tmeLoginType=2'
   let body = { code: 0 }
   let wire
   const { default: user } = load('src/utils/musicSdk/tx/user.ts', {
@@ -455,6 +455,7 @@ test('web identity accepts only an authenticated self-profile response, not an e
   assert.equal(profile.uin, '90071992547409931234')
   assert.equal(profile.name, 'Sample')
   assert.match(wire, /"uin":90071992547409931234/)
+  assert.equal(JSON.parse(wire).comm.tmeLoginType, 2)
   body.req_0.data.info.uin = '12'
   await assert.rejects(user.getUserInfo(cookie), QQAuthenticationError)
 })
@@ -476,4 +477,54 @@ test('simultaneous foreground no-op never skips startup validation; early failed
   q.advance(QQ_RETRY_BACKOFF)
   await q.run('foreground')
   assert.equal(q.calls.length, 2)
+})
+
+test('QQ library requests keep the legacy login type when the web renewal type differs', async () => {
+  const cookie = payload('12345', 'fake-key', NOW) + '; login_type=1; tmeLoginType=2'
+  const access = businessAccess(harness({ original: cookie }))
+  const calls = []
+  const signedBodies = []
+  const { default: user } = load('src/utils/musicSdk/tx/user.ts', {
+    '../../request': {
+      httpFetch: (_, { body, headers }) => {
+        assert.equal(headers.Cookie, cookie)
+        assert.ok(signedBodies.includes(JSON.stringify(body)))
+        calls.push([body.req_0.method, body.comm.tmeLoginType])
+        const data =
+          body.req_0.method === 'GetPlaylistByUin'
+            ? {
+                v_playlist: [
+                  { tid: 99, dirId: 201, dirName: 'Liked', songCount: 1 },
+                  { tid: 50, dirId: 10, dirName: 'Created', songCount: 1 },
+                ],
+              }
+            : { songlist: [{ id: 42, title: 'Track' }], dirinfo: { songCount: 1 } }
+        return {
+          promise: Promise.resolve({ statusCode: 200, body: { code: 0, req_0: { code: 0, data } } }),
+        }
+      },
+    },
+    './utils/crypto': {
+      zzcSign: async (text) => {
+        signedBodies.push(text)
+        return 'fake-sign'
+      },
+    },
+    '@/utils/log': {},
+    '@/utils/accountInfo': {},
+    './login': { parseQQCookieCredential },
+    './qqCookie': txCookieModule,
+    './qqSessionAccess': access,
+    './qqAuthRequest': {},
+    './musicSearch': {},
+  })
+  const playlists = await user.getUserPlaylists()
+  const liked = await user.getFavSongs()
+  assert.deepEqual(calls, [
+    ['GetPlaylistByUin', 1],
+    ['CgiGetDiss', 1],
+  ])
+  assert.equal(playlists.find((p) => p.isFavorites).name, 'Liked')
+  assert.equal(playlists.find((p) => !p.isFavorites).name, 'Created')
+  assert.equal(liked.list[0].mid, '42')
 })
