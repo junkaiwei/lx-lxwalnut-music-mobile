@@ -696,6 +696,10 @@ export default {
       'music.musicasset.AlbumFavRead',
       'music.srfDissInfo.DissInfo',
     ].includes(module)
+    const playlistWrite =
+      (module === 'music.musicasset.PlaylistBaseWrite' &&
+        (method === 'AddPlaylist' || method === 'DelPlaylist')) ||
+      (module === 'music.musicasset.PlaylistFavWrite' && method === 'CancelFavPlaylist')
     const response = await withQQBusinessAuth(
       snapshot,
       readOnly,
@@ -715,7 +719,8 @@ export default {
           }).promise
         )
       },
-      (response) => response.statusCode === 200 && hasQQAuthenticationRejection(response.body)
+      (response) => response.statusCode === 200 && hasQQAuthenticationRejection(response.body),
+      { allowKeyRotation: readOnly || playlistWrite }
     )
     const { body, statusCode } = response
     if (statusCode !== 200 || (body?.code !== undefined && body.code !== 0) || body?.req_0?.code) {

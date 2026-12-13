@@ -4,12 +4,13 @@ import Input, { type InputType } from '@/components/common/Input'
 import { confirmDialog, createStyle, toast } from '@/utils/tools'
 import { useI18n } from '@/lang'
 import { createUserList } from '@/core/list'
+import { refreshQQPlaylists } from '@/core/qqPlaylists'
 import listState from '@/store/list/state'
 import wyApi from '@/utils/musicSdk/wy/user'
 import txUserApi from '@/utils/musicSdk/tx/user'
+import { captureQQSession, isCurrentQQAccount } from '@/utils/musicSdk/tx/qqSessionAccess'
 import {
   addWySubscribedPlaylist,
-  setTxSubscribedPlaylists,
   setKgSubscribedPlaylists,
 } from '@/store/user/action'
 import { useWyUid } from '@/store/user/hook'
@@ -77,33 +78,22 @@ export default ({
           toast(`创建失败: ${err.message}`)
         })
     } else if (playlistType === 'tx') {
-      const cookie = settingState.setting['common.tx_cookie']
-      if (!cookie) {
+      const snapshot = captureQQSession()
+      if (!snapshot.cookie) {
         toast('请先登录QQ音乐')
         return
       }
       try {
-        const result = await txUserApi.createPlaylist(name)
-        if (result.success) {
-          toast('创建成功')
-          const playlists = await txUserApi.getUserPlaylists()
-          const formatted = playlists.map((p: any) => ({
-            id: `tx__${p.id}`,
-            name: p.name,
-            cover: p.cover,
-            songCount: p.songCount,
-            creator: { nickname: 'QQ音乐' },
-            dirid: p.dirid,
-            tid: p.tid,
-            desc: p.desc,
-            isFavorites: p.isFavorites,
-            isCollected: p.isCollected,
-          }))
-          setTxSubscribedPlaylists(formatted)
-        }
+        await txUserApi.createPlaylist(name)
       } catch (err: any) {
         toast(`创建失败: ${err.message}`)
+        return
       }
+      if (!isCurrentQQAccount(snapshot)) return
+      toast(t('playlist_created'))
+      void refreshQQPlaylists(snapshot).catch(() => {
+        if (isCurrentQQAccount(snapshot)) toast(t('list_update_error', { name: t('tx_music_name') }))
+      })
     } else if (playlistType === 'kg') {
       const cookie = settingState.setting['common.kg_cookie']
       if (!cookie) {

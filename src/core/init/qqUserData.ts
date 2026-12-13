@@ -1,3 +1,4 @@
+import { refreshQQCreatedPlaylists } from '@/core/qqPlaylists'
 import txUser from '@/utils/musicSdk/tx/user'
 import { readQQCookie } from '@/utils/musicSdk/tx/qqCookie'
 import { captureQQSession, isCurrentQQAccount } from '@/utils/musicSdk/tx/qqSessionAccess'
@@ -47,24 +48,5 @@ export const refreshQQUserData = () => {
       if (isCurrentQQAccount(snapshot)) setTxSubscribedAlbums(albums)
     })
     .catch(() => failed('albums'))
-  void txUser
-    .getUserPlaylists()
-    .then((playlists) => {
-      if (!isCurrentQQAccount(snapshot)) return
-      setTxSubscribedPlaylists(
-        playlists.map((p: any) => ({
-          id: `tx__${p.id}`,
-          name: p.name,
-          cover: p.cover,
-          songCount: p.songCount,
-          creator: { nickname: 'QQ音乐' },
-          dirid: p.dirid,
-          tid: p.tid,
-          desc: p.desc,
-          isFavorites: p.isFavorites,
-          isCollected: p.isCollected,
-        }))
-      )
-    })
-    .catch(() => failed('playlists'))
+  void refreshQQCreatedPlaylists(snapshot).catch(() => failed('playlists'))
 }
