@@ -81,6 +81,16 @@ const collectAllDissSongs = async (firstData, { id, signed, cookie }) => {
   return { data, songs }
 }
 
+const isEmptyDiss = (data) => {
+  const total = data?.total_song_num ?? data?.songnum
+  return (
+    Array.isArray(data?.songlist) &&
+    data.songlist.length === 0 &&
+    (total === 0 || total === '0') &&
+    (data.retCode == null || data.retCode === 0)
+  )
+}
+
 export default {
   _requestObj_tags: null,
   _requestObj_hotTags: null,
@@ -320,16 +330,20 @@ export default {
         rawSongCount: songs.length,
         totalSongNum: data?.total_song_num ?? data?.songnum ?? null,
       })
-      if (body?.code !== 0 || body?.req_0?.code !== 0 || !songs.length) {
+      if (
+        body?.code !== 0 ||
+        body?.req_0?.code !== 0 ||
+        (!songs.length && !isEmptyDiss(data))
+      ) {
         throw new Error('QQ手机号歌单接口未返回歌曲')
       }
       const dirInfo = data.dirinfo || data.dissinfo || {}
-      const list = await this.filterListDetailNew(songs)
+      const list = songs.length ? await this.filterListDetailNew(songs) : []
       return {
         list,
         page: 1,
         limit: songs.length + 1,
-        total: data.total_song_num ?? data.songnum ?? songs.length,
+        total: songs.length ? (data.total_song_num ?? data.songnum ?? songs.length) : 0,
         source: 'tx',
         info: {
           name: dirInfo.title || dirInfo.dissname || '',
@@ -401,7 +415,7 @@ export default {
       !body?.req_0 ||
       (data?.retCode !== undefined && data.retCode !== 0) ||
       !data?.songlist ||
-      songs.length === 0
+      (!songs.length && !(body.code === 0 && body.req_0.code === 0 && isEmptyDiss(data)))
     ) {
       console.log('[DEBUG-QQ-PLAYLIST] fallback-legacy', {
         id: String(id),
@@ -417,7 +431,7 @@ export default {
     }
 
     const dirInfo = data.dirinfo || data.dissinfo || {}
-    const list = await this.filterListDetailNew(songs)
+    const list = songs.length ? await this.filterListDetailNew(songs) : []
     console.log('[DEBUG-QQ-PLAYLIST] filtered', {
       id: String(id),
       rawSongCount: songs.length,
@@ -428,7 +442,7 @@ export default {
       list,
       page: 1,
       limit: songs.length + 1,
-      total: data.total_song_num ?? data.songnum ?? songs.length,
+      total: songs.length ? (data.total_song_num ?? data.songnum ?? songs.length) : 0,
       source: 'tx',
       info: {
         name: dirInfo.title || dirInfo.dissname || '',
@@ -500,15 +514,15 @@ export default {
       totalSongNum: result?.total_song_num ?? result?.songnum ?? null,
     })
     if (body?.code !== this.successCode) return this.getListDetail2(id, tryNum + 1)
-    if (body.req_1?.code !== this.successCode || !songs.length) {
+    if (body.req_1?.code !== this.successCode || (!songs.length && !isEmptyDiss(result))) {
       throw new Error('获取QQ歌单详情失败')
     }
     const dirInfo = result.dirinfo || result.dissinfo || {}
     return {
-      list: await this.filterListDetail(songs),
+      list: songs.length ? await this.filterListDetail(songs) : [],
       page: 1,
       limit: this.limit_song,
-      total: result.total_song_num ?? result.songnum ?? songs.length,
+      total: songs.length ? (result.total_song_num ?? result.songnum ?? songs.length) : 0,
       source: 'tx',
       info: {
         name: dirInfo.title || dirInfo.dissname || '',

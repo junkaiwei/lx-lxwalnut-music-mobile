@@ -286,13 +286,15 @@ export default forwardRef<MusicListType, MusicListProps>(
                   if (isUnmountedRef.current) return
                   const result = setListDetail(fresh, id, 1)
                   const list = result.list
-                  if (!list.length) return
+                  // A confirmed empty QQ playlist must replace songs from the cache.
+                  if (!list.length && (source !== 'tx' || fresh.total !== 0)) return
                   // While a search is active, do not replace the results: the search list
                   // recomputes itself from what is already loaded.
                   const filtered = searchText.trim() ? filterList(list, searchText) : list
                   requestAnimationFrame(() => {
                     fullListRef.current = list
                     listRef.current?.setList(filtered)
+                    if (!list.length) listRef.current?.setStatus('end')
                   })
                   console.log(
                     `[LIST][silent_refresh] ok source=${source} id=${id} count=${list.length}`
