@@ -44,14 +44,14 @@ const pickSongCount = (source: any): number => {
   }
   return 0
 }
-const buildAuthComm = (cookie: string, base: Record<string, unknown> = {}) => {
+const buildAuthComm = (cookie: string, base: Record<string, unknown> = {}, readOnly = false) => {
   const credential = parseQQCookieCredential(cookie)
   const comm: Record<string, unknown> = { ct: 24, cv: 1800, ...base }
   if (credential) {
     comm.qq = String(credential.musicid)
     comm.authst = credential.musickey
-    // Signed library requests use the legacy account type, not the web login type.
-    comm.tmeLoginType = Number(credential.get('login_type') || 0)
+    // Only library reads use the legacy type; writes keep the original credential type.
+    comm.tmeLoginType = readOnly ? Number(credential.get('login_type') || 0) : credential.loginType
   }
   return comm
 }
@@ -724,7 +724,10 @@ export default {
       captureQQSession(),
       readOnly,
       async (cookie, requestedSession) => {
-        const signedPayload = { ...payload, comm: buildAuthComm(cookie, payload?.comm || {}) }
+        const signedPayload = {
+          ...payload,
+          comm: buildAuthComm(cookie, payload?.comm || {}, readOnly),
+        }
         const sign = await zzcSign(JSON.stringify(signedPayload))
         if (!isCurrentQQSession(requestedSession)) throw new QQAuthenticationError()
         return receiveQQJson(

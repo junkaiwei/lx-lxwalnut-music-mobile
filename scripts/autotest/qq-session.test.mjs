@@ -492,11 +492,12 @@ test('simultaneous foreground no-op never skips startup validation; early failed
   assert.equal(q.calls.length, 2)
 })
 
-test('QQ library requests keep the legacy login type when the web renewal type differs', async () => {
+test('QQ playlist reads keep the legacy type while likes and unlikes use the credential type', async () => {
   const cookie = payload('12345', 'fake-key', NOW) + '; login_type=1; tmeLoginType=2'
   const access = businessAccess(harness({ original: cookie }))
   const calls = []
   const signedBodies = []
+  const log = { warn() {}, error() {} }
   const { default: user } = load('src/utils/musicSdk/tx/user.ts', {
     '@/core/platformPlaylistRequests': playlistRequestModule,
     '../../request': {
@@ -504,15 +505,34 @@ test('QQ library requests keep the legacy login type when the web renewal type d
         assert.equal(headers.Cookie, cookie)
         assert.ok(signedBodies.includes(JSON.stringify(body)))
         calls.push([body.req_0.method, body.comm.tmeLoginType])
-        const data =
-          body.req_0.method === 'GetPlaylistByUin'
-            ? {
-                v_playlist: [
-                  { tid: 99, dirId: 201, dirName: 'Liked', songCount: 1 },
-                  { tid: 50, dirId: 10, dirName: 'Created', songCount: 1 },
-                ],
-              }
-            : { songlist: [{ id: 42, title: 'Track' }], dirinfo: { songCount: 1 } }
+        let data
+        switch (body.req_0.method) {
+          case 'GetPlaylistByUin':
+            data = {
+              v_playlist: [
+                { tid: 99, dirId: 201, dirName: 'Liked', songCount: 1 },
+                { tid: 50, dirId: 10, dirName: 'Created', songCount: 1 },
+              ],
+            }
+            break
+          case 'CgiGetDiss':
+            data = { songlist: [{ id: 42, title: 'Track' }], dirinfo: { songCount: 1 } }
+            break
+          case 'AddSonglist':
+          case 'DelSonglist': {
+            const { dirId, tid, v_songInfo } = body.req_0.param
+            assert.equal(dirId, 201)
+            assert.equal(tid, 99)
+            assert.equal(JSON.stringify(v_songInfo), '[{"songId":42,"songType":13}]')
+            data = {
+              retCode: 0,
+              result: body.comm.tmeLoginType === 2 ? { dirId: 201 } : {},
+            }
+            break
+          }
+          default:
+            throw new Error('Unexpected QQ method')
+        }
         return {
           promise: Promise.resolve({
             statusCode: 200,
@@ -527,7 +547,7 @@ test('QQ library requests keep the legacy login type when the web renewal type d
         return 'fake-sign'
       },
     },
-    '@/utils/log': {},
+    '@/utils/log': { log, txLog: log },
     '@/utils/accountInfo': {},
     './login': { parseQQCookieCredential },
     './qqCookie': txCookieModule,
@@ -537,9 +557,17 @@ test('QQ library requests keep the legacy login type when the web renewal type d
   })
   const playlists = await user.getUserPlaylists()
   const liked = await user.getFavSongs()
+  assert.equal(await user.likeSong('42', true), true)
+  assert.equal(await user.likeSong('42', false), true)
   assert.deepEqual(calls, [
     ['GetPlaylistByUin', 1],
     ['CgiGetDiss', 1],
+    ['GetPlaylistByUin', 1],
+    ['GetPlaylistByUin', 1],
+    ['AddSonglist', 2],
+    ['GetPlaylistByUin', 1],
+    ['GetPlaylistByUin', 1],
+    ['DelSonglist', 2],
   ])
   assert.equal(playlists.find((p) => p.isFavorites).name, 'Liked')
   assert.equal(playlists.find((p) => !p.isFavorites).name, 'Created')
@@ -791,7 +819,7 @@ const pendingPlaylistWrite = (q) => {
           }
         }
         calls.push(body.req_0.method)
-        sent.resolve()
+        sent.resolve(body)
         return { promise: reply.promise }
       },
     },
@@ -830,11 +858,12 @@ for (const [method, run] of [
   ['DelSonglist', (user) => user.removeSongFromPlaylist('12', ['200'])],
 ]) {
   test(`QQ ${method} accepts a successful in-flight response after same-account renewal, once`, async () => {
-    const q = harness()
+    const q = harness({ original: payload() + '; login_type=1; tmeLoginType=2' })
     const original = q.observe()
     const { user, sent, reply, calls } = pendingPlaylistWrite(q)
     const result = run(user)
-    await sent.promise
+    const body = await sent.promise
+    assert.equal(body.comm.tmeLoginType, 2)
     assert.equal((await q.run('hourly')).rotated, true)
     assert.equal(q.observe().accountVersion, original.accountVersion)
     reply.resolve(writeReply(0, method))
