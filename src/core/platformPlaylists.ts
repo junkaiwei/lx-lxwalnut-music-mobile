@@ -12,6 +12,7 @@ import {
   setWyUid,
   setWyVipType,
 } from '@/store/user/action'
+import { log } from '@/utils/log'
 import { resetPlatformPlaylistDetail } from '@/core/songlist'
 import userState, { type TxPlaylistInfo } from '@/store/user/state'
 import wyUser from '@/utils/musicSdk/wy/user'
@@ -28,9 +29,9 @@ import {
   type PlaylistAccount,
 } from './platformPlaylistSession'
 import {
-  createPlaylistRequests,
   playlistRequests,
   type PlaylistPlatform,
+  type PlaylistRead,
 } from './platformPlaylistRequests'
 
 export const playlistPlatformName = {
@@ -40,7 +41,6 @@ export const playlistPlatformName = {
 } as const
 
 const platforms: PlaylistPlatform[] = ['wy', 'tx', 'kg']
-const extras = createPlaylistRequests()
 const loadedLikes = new Map<PlaylistPlatform, number>()
 const cookieKeys = {
   wy: 'common.wy_cookie',
@@ -48,7 +48,16 @@ const cookieKeys = {
   kg: 'common.kg_cookie',
 } as const
 
+const loadPlatformUserData = (source: PlaylistPlatform) => {
+  void refreshPlatformLibrary(source).catch((error: unknown) => {
+    log.warn('LIBRARY user_data_refresh_failed platform=' + source + ' reason=' + String(error))
+  })
+}
+
+let observingAccounts = false
 export const observePlatformPlaylistAccounts = () => {
+  if (observingAccounts) return
+  observingAccounts = true
   const versions = new Map(
     platforms.map((source) => [source, capturePlaylistAccount(source).version])
   )
@@ -60,7 +69,6 @@ export const observePlatformPlaylistAccounts = () => {
       if (previous === version) continue
       versions.set(source, version)
       playlistRequests.invalidate(source, previous)
-      extras.invalidate(source, previous)
       loadedLikes.delete(source)
       resetPlatformPlaylistDetail(source)
       switch (source) {
@@ -82,9 +90,25 @@ export const observePlatformPlaylistAccounts = () => {
           setKgSubscribedPlaylists([])
           break
       }
+      loadPlatformUserData(source)
     }
   })
 }
+
+export const initPlatformUserData = () => {
+  observePlatformPlaylistAccounts()
+  for (const source of platforms) loadPlatformUserData(source)
+}
+
+const refreshWyIdentity = (account: PlaylistAccount) =>
+  playlistRequests.refresh(
+    'wy',
+    account.version,
+    () => isCurrentPlaylistAccount(account),
+    async () => String(await wyUser.getUid(capturePlaylistAccount('wy').cookie, 0, account)),
+    (uid) => setWyUid(uid),
+    'identity'
+  )
 
 const getQQCollectedPlaylists = async (isFresh: () => boolean) => {
   const size = 30
@@ -112,13 +136,13 @@ export const refreshPlatformPlaylists = (
       const { cookie } = capturePlaylistAccount(source)
       switch (source) {
         case 'wy': {
-          const uid = await wyUser.getUid(cookie)
-          if (!uid || !isFresh()) return
-          const lists = await wyUser.getUserPlaylists(uid, capturePlaylistAccount(source).cookie)
-          return () => {
-            setWyUid(uid)
-            setWySubscribedPlaylists(lists)
-          }
+          await refreshWyIdentity(account)
+          if (!isFresh()) return
+          const lists = await wyUser.getUserPlaylists(
+            userState.wy_uid,
+            capturePlaylistAccount(source).cookie
+          )
+          return () => setWySubscribedPlaylists(lists)
         }
         case 'tx': {
           const [created, collected] = await Promise.all([
@@ -143,62 +167,33 @@ export const refreshPlatformPlaylists = (
   )
 }
 
-export const refreshPlatformExtras = (
-  source: PlaylistPlatform,
-  account = capturePlaylistAccount(source)
-) => {
-  if (!account.cookie) return Promise.resolve()
-  return extras.refresh(
+export const refreshPlatformFavoriteSongs = (account: PlaylistAccount) => {
+  const { source, version } = account
+  return playlistRequests.refresh(
     source,
-    account.version,
+    version,
     () => isCurrentPlaylistAccount(account),
     async (isFresh) => {
-      const { cookie } = capturePlaylistAccount(source)
+      const ids: string[] = []
       if (source === 'wy') {
-        const uid = await wyUser.getUid(cookie)
-        if (!isFresh()) return
-        const [likes, artists, albums] = await Promise.allSettled([
-          wyUser.getLikedSongList(uid, cookie),
-          wyUser.getAllSublist(),
-          wyUser.getAllSubAlbumList(),
-        ])
-        return () => {
-          setWyUid(uid)
-          if (likes.status === 'fulfilled') {
-            loadedLikes.set(source, account.version)
-            setWyLikedSongs(likes.value)
-          }
-          if (artists.status === 'fulfilled') setWyFollowedArtists(artists.value)
-          if (albums.status === 'fulfilled') setWySubscribedAlbums(albums.value)
-        }
+        await refreshWyIdentity(account)
+        if (!isFresh()) return []
+        return wyUser.getLikedSongList(userState.wy_uid, capturePlaylistAccount(source).cookie)
       }
       if (source === 'tx') {
-        const [likes, albums] = await Promise.allSettled([
-          (async () => {
-            const mids: string[] = []
-            for (let page = 1; isFresh(); page++) {
-              const { list, hasMore } = await txUser.getFavSongs(page, 100)
-              mids.push(...list.map((song: { mid: string }) => song.mid))
-              if (!hasMore) break
-              if (!list.length) throw new Error('获取喜欢歌曲失败')
-            }
-            return mids
-          })(),
-          txUser.getAllFavAlbums(),
-        ])
-        return () => {
-          if (likes.status === 'fulfilled') {
-            loadedLikes.set(source, account.version)
-            setTxLikedSongs(likes.value)
-          }
-          if (albums.status === 'fulfilled') setTxSubscribedAlbums(albums.value)
+        for (let page = 1; isFresh(); page++) {
+          const { list, hasMore } = await txUser.getFavSongs(page, 100)
+          ids.push(...list.map((song: { mid: string }) => song.mid))
+          if (!hasMore) break
+          if (!list.length) throw new Error('获取喜欢歌曲失败')
         }
+        return ids
       }
 
       const favorite = userState.kg_subscribed_playlists.find((p) => p.isFavorites)
-      const ids: string[] = []
       if (favorite) {
         const size = 500
+        const { cookie } = capturePlaylistAccount(source)
         for (let page = 1; isFresh(); page++) {
           const result = await getPlaylistSongs(cookie, String(favorite.id), page, size)
           if (!result.success || !result.data) throw new Error(result.message)
@@ -210,41 +205,109 @@ export const refreshPlatformExtras = (
           if (list.length < size) break
         }
       }
-      return () => {
-        loadedLikes.set(source, account.version)
-        setKgLikedSongs(ids)
-      }
+      return ids
     },
-    (apply) => apply?.()
+    (ids) => {
+      loadedLikes.set(source, version)
+      const setLikes = { wy: setWyLikedSongs, tx: setTxLikedSongs, kg: setKgLikedSongs }[source]
+      setLikes(ids)
+    },
+    'likes'
+  )
+}
+
+export const refreshPlatformAlbums = (
+  source: 'wy' | 'tx',
+  account = capturePlaylistAccount(source)
+) => {
+  if (!account.cookie) return Promise.resolve()
+  return playlistRequests.refresh(
+    source,
+    account.version,
+    () => isCurrentPlaylistAccount(account),
+    () => (source === 'wy' ? wyUser.getAllSubAlbumList(account) : txUser.getAllFavAlbums()),
+    source === 'wy' ? setWySubscribedAlbums : setTxSubscribedAlbums,
+    'albums'
+  )
+}
+
+export const refreshPlatformArtists = (account = capturePlaylistAccount('wy')) => {
+  if (!account.cookie) return Promise.resolve()
+  return playlistRequests.refresh(
+    'wy',
+    account.version,
+    () => isCurrentPlaylistAccount(account),
+    () => wyUser.getAllSublist(account),
+    (artists) => {
+      const counts = new Map(userState.wy_followed_artists.map((a) => [String(a.id), a.songNum]))
+      setWyFollowedArtists(
+        artists.map((artist: (typeof userState.wy_followed_artists)[number]) => {
+          const songNum = counts.get(String(artist.id))
+          return songNum === undefined ? artist : { ...artist, songNum }
+        })
+      )
+    },
+    'artists'
   )
 }
 
 export const refreshPlatformLibrary = (source: PlaylistPlatform) => {
   const account = capturePlaylistAccount(source)
+  if (!account.cookie) return Promise.resolve()
   const playlists = refreshPlatformPlaylists(source, account)
-  const auxiliary =
-    source === 'kg'
-      ? playlists.then(() => refreshPlatformExtras(source, account))
-      : refreshPlatformExtras(source, account)
-  return Promise.all([playlists, auxiliary])
+  if (source === 'kg') return playlists.then(() => refreshPlatformFavoriteSongs(account))
+  const requests = [
+    playlists,
+    refreshPlatformFavoriteSongs(account),
+    refreshPlatformAlbums(source, account),
+  ]
+  if (source === 'wy') requests.push(refreshPlatformArtists(account))
+  return Promise.all(requests).then(() => {})
 }
+
+export const arePlatformLikesReady = (account: PlaylistAccount) =>
+  loadedLikes.get(account.source) === account.version && isCurrentPlaylistAccount(account)
 
 export const ensurePlatformLikes = async (account: PlaylistAccount) => {
-  const { source, version } = account
-  if (loadedLikes.get(source) !== version) {
-    if (source === 'kg') await refreshPlatformPlaylists(source, account)
-    await refreshPlatformExtras(source, account)
+  if (!arePlatformLikesReady(account) && isCurrentPlaylistAccount(account)) {
+    if (account.source === 'kg') await refreshPlatformPlaylists('kg', account)
+    await refreshPlatformFavoriteSongs(account)
   }
   if (!isCurrentPlaylistAccount(account)) return false
-  if (loadedLikes.get(source) !== version) throw new Error('无法读取当前账号的喜欢歌曲')
+  if (!arePlatformLikesReady(account)) throw new Error('无法读取当前账号的喜欢歌曲')
   return true
 }
 
-export const commitPlaylistWrite = (account: PlaylistAccount, apply?: () => void) => {
+export const commitPlatformWrite = (
+  account: PlaylistAccount,
+  read: PlaylistRead | PlaylistRead[],
+  apply?: () => void
+) => {
   if (!isCurrentPlaylistAccount(account)) return false
-  playlistRequests.invalidate(account.source, account.version)
+  for (const key of Array.isArray(read) ? read : [read]) {
+    playlistRequests.invalidate(account.source, account.version, key)
+  }
   apply?.()
   return true
+}
+
+export const commitPlaylistWrite = (account: PlaylistAccount, apply?: () => void) =>
+  commitPlatformWrite(account, 'playlists', apply)
+
+export const commitPlatformTracksWrite = (
+  account: PlaylistAccount,
+  isLikes: boolean,
+  apply?: () => void
+) => {
+  const committed = commitPlatformWrite(
+    account,
+    isLikes ? ['playlists', 'likes'] : 'playlists',
+    apply
+  )
+  // Adding directly to the likes playlist does not require the previous likes to be loaded.
+  if (committed && isLikes && !arePlatformLikesReady(account))
+    void ensurePlatformLikes(account).catch(() => {})
+  return committed
 }
 
 export const removePlatformPlaylistFromStore = (
@@ -278,7 +341,7 @@ export const createPlatformPlaylist = async (
   if (!isCurrentPlaylistAccount(account)) return false
   const { source } = account
   if (source === 'wy') {
-    await wyUser.createPlaylist(name)
+    await wyUser.createPlaylist(name, undefined, account)
   } else if (source === 'tx') {
     await txUser.createPlaylist(name)
   } else {
@@ -309,8 +372,8 @@ export const deletePlatformPlaylist = async (
   const { source } = account
   const id = String(entry.id).replace(/^tx__/, '')
   if (source === 'wy') {
-    if (collected) await wyUser.subPlaylist(id, false)
-    else await wyUser.deletePlaylist(id)
+    if (collected) await wyUser.subPlaylist(id, false, account)
+    else await wyUser.deletePlaylist(id, account)
   } else if (source === 'tx') {
     if (collected) await txUser.favPlaylist(id, false)
     else {

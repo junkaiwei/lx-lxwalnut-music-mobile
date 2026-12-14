@@ -340,7 +340,7 @@ export const usePlaylistManage = ({
         const id = String(info.id).replace(/^tx__/, '')
         if (action === 'rename') {
           if (source !== 'wy' || !name) return
-          const result = await wyApi.updatePlaylist(id, name, info.desc || '')
+          const result = await wyApi.updatePlaylist(id, name, info.desc || '', account)
           const response = result['/api/playlist/update/name']
           if (response?.code !== 200) throw new Error(response?.message || '歌单名称更新失败')
           if (commitPlaylistWrite(account, () => updateWySubscribedPlaylist(id, { name })))

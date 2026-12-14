@@ -61,7 +61,7 @@ export default forwardRef<PlaylistEditModalType, {}>((props, ref) => {
     }
 
     wyApi
-      .updatePlaylist(playlistInfo.id, finalName, desc)
+      .updatePlaylist(playlistInfo.id, finalName, desc, account)
       .then((result) => {
         if (!isCurrentPlaylistAccount(account)) return
         const nameResult = result['/api/playlist/update/name']

@@ -1,3 +1,5 @@
+import { commitPlatformTracksWrite, refreshPlatformFavoriteSongs } from '@/core/platformPlaylists'
+import userState from '@/store/user/state'
 import { capturePlaylistAccount, isCurrentPlaylistAccount } from '@/core/platformPlaylistSession'
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import Dialog, { type DialogType } from '@/components/common/Dialog'
@@ -16,9 +18,9 @@ import txApi from '@/utils/musicSdk/tx/user'
 import { addSongsToPlaylist as kgBatchAddSongs } from '@/utils/musicSdk/kg/utils/api'
 import {
   addWyLikedSong,
-  updateWySubscribedPlaylistTrackCount,
   addTxLikedSong,
   addKgLikedSong,
+  updateWySubscribedPlaylistTrackCount,
 } from '@/store/user/action'
 import { clearListDetailCache } from '@/core/songlist'
 import { Text, View } from 'react-native'
@@ -80,6 +82,7 @@ export default forwardRef<MusicMultiAddModalType, MusicMultiAddModalProps>(({ on
     dialogRef.current?.setVisible(false)
 
     if (playlistType === 'wy') {
+      const account = capturePlaylistAccount('wy')
       if (!selectedList.length) {
         log.error('LIBRARY song_add_failed platform=wy stage=validate reason=invalid_param')
         return
@@ -112,20 +115,23 @@ export default forwardRef<MusicMultiAddModalType, MusicMultiAddModalProps>(({ on
       const isLikedPlaylist = (name: string) => name.endsWith('喜欢的音乐')
 
       wyApi
-        .manipulatePlaylistTracks('add', toListId, songIds)
+        .manipulatePlaylistTracks('add', toListId, songIds, account)
         .then(() => {
-          if (isLikedPlaylist(listInfo.name)) {
-            for (const songId of songIds) {
-              addWyLikedSong(songId)
-            }
-          }
+          const likes = isLikedPlaylist(listInfo.name)
+          if (
+            !commitPlatformTracksWrite(account, likes, () => {
+              if (likes) songIds.forEach(addWyLikedSong)
+              updateWySubscribedPlaylistTrackCount(toListId, songIds.length)
+            })
+          )
+            return
           onAdded?.()
           toast(t('list_edit_action_tip_add_success'))
-          updateWySubscribedPlaylistTrackCount(toListId, songIds.length)
           clearListDetailCache('wy', toListId)
           global.app_event.playlist_updated({ source: 'wy', listId: toListId })
         })
         .catch((err) => {
+          if (!isCurrentPlaylistAccount(account)) return
           log.error(
             `LIBRARY song_add_failed platform=wy listId=${toListId} count=${songIds.length} reason=${err?.message ?? 'unknown'}`
           )
@@ -199,22 +205,21 @@ export default forwardRef<MusicMultiAddModalType, MusicMultiAddModalProps>(({ on
           console.log(
             `[TX_BATCH_ADD] event=api_resolved | submitted=${res?.resolvedCount ?? '?'} failed=${res?.failedCount ?? '?'} fixed=${res?.fixedSongs?.length ?? 0}`
           )
-          if (listInfo.dirid === 201) {
-            for (const music of selectedList) {
-              const txSongId = (music.meta as any).id
-              const isNumericId = txSongId && /^\d+$/.test(String(txSongId))
-              const likeKey = isNumericId
-                ? String(txSongId)
-                : String(music.meta.mid || music.meta.songId)
-              addTxLikedSong(likeKey)
-            }
-          }
-          clearListDetailCache('tx', toListId)
-          global.app_event.playlist_updated({ source: 'tx', listId: toListId })
+          const likes = listInfo.dirid === 201
           const failedCount = Number(res?.failedCount ?? 0)
           const resolvedCount = Number(res?.resolvedCount ?? songMids.length)
-          let fixedCount = 0
           const fixedSongs = res?.fixedSongs ?? []
+          const confirmed = failedCount === 0 && fixedSongs.length === 0
+          if (
+            !commitPlatformTracksWrite(account, likes, () => {
+              if (likes && confirmed) songMids.forEach(addTxLikedSong)
+            })
+          )
+            return
+          if (likes && !confirmed) void refreshPlatformFavoriteSongs(account).catch(() => {})
+          clearListDetailCache('tx', toListId)
+          global.app_event.playlist_updated({ source: 'tx', listId: toListId })
+          let fixedCount = 0
           if (fixedSongs.length > 0) {
             try {
               fixedCount = applyTxSongMetaFix(fixedSongs, selectedList)
@@ -248,6 +253,7 @@ export default forwardRef<MusicMultiAddModalType, MusicMultiAddModalProps>(({ on
       return
     }
     if (playlistType === 'kg') {
+      const account = capturePlaylistAccount('kg')
       if (!selectedList.length) {
         log.error('LIBRARY song_add_failed platform=kg stage=validate reason=invalid_param')
         return
@@ -289,20 +295,29 @@ export default forwardRef<MusicMultiAddModalType, MusicMultiAddModalProps>(({ on
 
       kgBatchAddSongs(cookie, listid, songsInfo)
         .then((result) => {
-          onAdded?.()
-          if (result.success) {
-            selectedList.forEach((music) => {
-              if (music.meta.fee !== undefined) {
-                addKgLikedSong(String(music.meta.songId || music.meta.hash))
-              }
-            })
-            toast(t('list_edit_action_tip_add_success'))
-          } else {
+          if (!isCurrentPlaylistAccount(account)) return
+          if (!result.success) {
             toast(result.message || t('list_edit_action_tip_add_failed'))
+            return
           }
+          const likes = userState.kg_subscribed_playlists.some(
+            (p) => p.isFavorites && String(p.listid) === String(listid)
+          )
+          const confirmed = result.addedCount === songsInfo.length
+          if (
+            !commitPlatformTracksWrite(account, likes, () => {
+              if (likes && confirmed)
+                selectedList.forEach((m) => addKgLikedSong(m.meta.hash || m.meta.songId))
+            })
+          )
+            return
+          if (likes && !confirmed) void refreshPlatformFavoriteSongs(account).catch(() => {})
+          onAdded?.()
+          toast(t('list_edit_action_tip_add_success'))
           global.app_event.playlist_updated({ source: 'kg', listId: toListId })
         })
         .catch((err) => {
+          if (!isCurrentPlaylistAccount(account)) return
           log.error(
             `LIBRARY song_batch_add_failed platform=kg listId=${listid} count=${selectedList.length} reason=${err?.message ?? 'unknown'}`
           )

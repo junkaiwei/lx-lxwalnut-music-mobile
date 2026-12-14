@@ -270,7 +270,7 @@ const ListHeader = ({
 
     const account = capturePlaylistAccount('wy')
     wyApi
-      .subPlaylist(String(info.id), newSubState)
+      .subPlaylist(String(info.id), newSubState, account)
       .then(() => {
         if (
           !commitPlaylistWrite(account, () => {

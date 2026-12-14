@@ -669,9 +669,29 @@ const playlistStore = (q, user, initial = [], platformMocks = {}) => {
     {
       '@/store/user/action': actions,
       '@/core/songlist': { resetPlatformPlaylistDetail: () => {} },
+      '@/utils/log': { log: { warn() {} } },
       '@/store/user/state': { __esModule: true, default: state },
-      '@/utils/musicSdk/tx/user': { __esModule: true, default: user },
-      '@/utils/musicSdk/wy/user': { __esModule: true, default: platformMocks.wy ?? {} },
+      '@/utils/musicSdk/tx/user': {
+        __esModule: true,
+        default: {
+          getUserPlaylists: async () => [],
+          getFavPlaylists: async () => ({ list: [] }),
+          getFavSongs: async () => ({ list: [] }),
+          getAllFavAlbums: async () => [],
+          ...user,
+        },
+      },
+      '@/utils/musicSdk/wy/user': {
+        __esModule: true,
+        default: {
+          getUid: async () => '17',
+          getUserPlaylists: async () => [],
+          getLikedSongList: async () => [],
+          getAllSublist: async () => [],
+          getAllSubAlbumList: async () => [],
+          ...platformMocks.wy,
+        },
+      },
       '@/utils/musicSdk/kg/utils/api': platformMocks.kg ?? {},
       './platformPlaylistSession': session,
       './platformPlaylistRequests': requests,
@@ -1091,15 +1111,97 @@ test('NetEase renewal leaves the account version stable; a late renewal cannot r
   assert.equal(settings['common.wy_cookie'], '')
 })
 
-test('cold boot does not preload playlist groups or even the default likes playlist', () => {
-  const code = readFileSync('src/core/init/dataInit.ts', 'utf8')
-  assert.doesNotMatch(
-    code,
-    /refreshPlatform|refreshQQ|getUserPlaylists|getFavSongs|getLikedSongList/
+test('foreground cold boot starts all signed-in libraries without waiting or changing playback', async () => {
+  const pending = pause()
+  const q = harness()
+  const calls = []
+  const settings = {
+    'common.wy_cookie': 'MUSIC_U=fixture',
+    'common.kg_cookie': 'userid=7; token=fixture',
+  }
+  const mark = (name, value) => async () => {
+    calls.push(name)
+    await pending.promise
+    return value
+  }
+  const local = playlistStore(
+    q,
+    {
+      getUserPlaylists: mark('qq-owned', [{ id: '10' }]),
+      getFavPlaylists: mark('qq-collected', { list: [{ id: '11', isCollected: true }] }),
+      getFavSongs: mark('qq-likes', { list: [{ mid: '42' }] }),
+      getAllFavAlbums: mark('qq-albums', [{ id: '41' }]),
+    },
+    [],
+    {
+      settings,
+      wy: {
+        getUid: mark('wy-identity', '7'),
+        getUserPlaylists: mark('wy-playlists', [{ id: 7 }]),
+        getLikedSongList: mark('wy-likes', [7]),
+        getAllSublist: mark('wy-artists', [{ id: 8 }]),
+        getAllSubAlbumList: mark('wy-albums', [{ id: 9 }]),
+      },
+      kg: {
+        getUserPlaylists: mark('kg-playlists', {
+          success: true,
+          data: { createdList: [{ id: 'kg_9', isFavorites: true }], collectedList: [] },
+        }),
+        getPlaylistSongs: mark('kg-likes', {
+          success: true,
+          data: { list: [{ hash: 'kg-liked' }] },
+        }),
+      },
+    }
   )
+  const playing = { queue: ['original-next'], musicInfo: { pic: '' } }
+  const modeled = load(
+    'src/core/init/common.ts',
+    {
+      '@/store/player/state': { __esModule: true, default: playing },
+      '@/components/common/ImageBackground': {},
+      '@/core/common': {},
+      '@/utils/nativeModules/utils': {},
+      '@/core/platformPlaylists': local,
+      '@/store/list/state': {},
+      '@/core/syncSourceList': {},
+      '@/utils/log': {},
+      '@/utils/nativeModules/musicRecognition': {},
+    },
+    { global: { state_event: { on() {} }, app_event: { on() {} } } }
+  ).default
+  await modeled(settings)
+  await tick()
+  assert.deepEqual(Array.from(playing.queue), ['original-next'])
+  const expected = [
+    'qq-owned',
+    'qq-collected',
+    'qq-likes',
+    'qq-albums',
+    'wy-identity',
+    'wy-artists',
+    'wy-albums',
+    'kg-playlists',
+  ]
+  assert.deepEqual(calls.slice().sort(), expected.sort())
+  assert.equal(local.state.tx_subscribed_playlists.length, 0)
+  pending.resolve()
+  await tick()
+  assert.equal(calls.filter((x) => x === 'wy-identity').length, 1)
+  for (const call of ['wy-likes', 'wy-playlists', 'kg-likes']) assert(calls.includes(call))
+  assert.deepEqual(
+    Array.from(local.state.tx_subscribed_playlists, (p) => p.id),
+    ['tx__10', 'tx__11']
+  )
+  assert(local.state.wy_liked_song_ids.has('7'))
+  assert(local.state.kg_liked_song_ids.has('kg-liked'))
+  await q.run('hourly')
+  for (const cfg of local.config) cfg(['common.tx_cookie'])
+  await tick()
+  assert.equal(calls.filter((x) => x.startsWith('qq-')).length, 4)
 })
 
-test('an explicit like action can read existing likes without a cold-start list request', async () => {
+test('a failed or unfinished likes load is not marked ready; the first good read marks it ready', async () => {
   let likes = 0
   const local = playlistStore(harness(), {
     getFavSongs: async () => {
@@ -1110,8 +1212,271 @@ test('an explicit like action can read existing likes without a cold-start list 
   })
   assert.equal(likes, 0)
   const account = local.capturePlaylistAccount('tx')
-  assert.equal(await local.ensurePlatformLikes(account), true)
+  assert.equal(local.arePlatformLikesReady(account), false)
+  const loading = local.ensurePlatformLikes(account)
+  assert.equal(local.arePlatformLikesReady(account), false)
+  assert.equal(await loading, true)
+  assert.equal(local.arePlatformLikesReady(account), true)
   assert.equal(local.state.tx_liked_song_ids.has('liked'), true)
   assert.equal(await local.ensurePlatformLikes(account), true)
   assert.equal(likes, 1)
+})
+
+const wyWriteHarness = (httpFetch) => {
+  const settings = { 'common.wy_cookie': 'MUSIC_U=account-a' }
+  const local = playlistStore(harness(), {}, [], { settings })
+  const update = (cookie) => {
+    settings['common.wy_cookie'] = cookie
+    for (const handler of local.config) handler(['common.wy_cookie'])
+  }
+  const sdk = load(
+    'src/utils/musicSdk/wy/user.js',
+    {
+      '@/core/platformPlaylistSession': local,
+      '@/utils/cookie': { sanitizeCookie: (cookie) => cookie },
+      '../../request': { httpFetch },
+      './utils/crypto': { weapi: (body) => body },
+      './utils': {},
+      '@/utils/data': {},
+      '@/utils/tools': {},
+      '@/utils/log': {},
+      '@/utils/wyRenewal': {},
+      '@/store/setting/state': { __esModule: true, default: { setting: settings } },
+      '@/store/user/action': local,
+      '@/utils/accountInfo': {},
+    },
+    { setTimeout }
+  ).default
+  return { ...local, sdk, update }
+}
+const wyOk = { statusCode: 200, body: { code: 200 } }
+
+for (const [operation, invoke] of [
+  ['like', (sdk, account) => sdk.likeSong(42, true, account)],
+  ['unlike', (sdk, account) => sdk.likeSong(42, false, account)],
+  ['add tracks', (sdk, account) => sdk.manipulatePlaylistTracks('add', 12, [42], account)],
+  ['remove tracks', (sdk, account) => sdk.manipulatePlaylistTracks('del', 12, [42], account)],
+  ['favorite', (sdk, account) => sdk.subPlaylist(12, true, account)],
+  ['album', (sdk, account) => sdk.subAlbum(31, true, account)],
+  ['follow', (sdk, account) => sdk.followSinger(51, false, account)],
+]) {
+  test(
+    'NetEase ' + operation + ' never replays after failure or sends against a stale account',
+    async () => {
+      let answer = pause()
+      const requests = []
+      const f = wyWriteHarness((url, options) => {
+        requests.push([url, options.headers.cookie])
+        return { promise: answer.promise }
+      })
+      const origin = f.capturePlaylistAccount('wy')
+      const attempt = invoke(f.sdk, origin)
+      const failure = assert.rejects(attempt, /账号已切换/)
+      f.update('MUSIC_U=account-b')
+      answer.reject(new Error('offline'))
+      await failure
+      assert.equal(requests.length, 1)
+      assert.equal(requests[0][1], origin.cookie)
+
+      await assert.rejects(invoke(f.sdk, origin), /账号已切换/)
+      assert.equal(requests.length, 1)
+      answer = pause()
+      const current = f.capturePlaylistAccount('wy')
+      const reply = invoke(f.sdk, current)
+      const stale = assert.rejects(reply, /账号已切换/)
+      f.update(origin.cookie)
+      f.update(current.cookie)
+      answer.resolve(wyOk)
+      await stale
+      assert.equal(requests.length, 2)
+    }
+  )
+}
+
+test('NetEase playlist code 512 sends only the special replacement, and never after logout', async () => {
+  const cases = [false, true]
+  for (const logout of cases) {
+    const pending = pause()
+    const requests = []
+    const f = wyWriteHarness((_url, options) => {
+      requests.push(JSON.parse(options.form.trackIds))
+      return { promise: requests.length === 1 ? pending.promise : Promise.resolve(wyOk) }
+    })
+    const attempt = f.sdk.manipulatePlaylistTracks('add', 13, [42])
+    if (logout) {
+      const stale = assert.rejects(attempt, /账号已切换/)
+      f.update('')
+      pending.resolve({ statusCode: 200, body: { code: 512 } })
+      await stale
+      assert.deepEqual(requests, [['42']])
+    } else {
+      pending.resolve({ statusCode: 200, body: { code: 512 } })
+      assert.equal((await attempt).code, 200)
+      assert.deepEqual(requests, [['42'], ['42', '42']])
+    }
+  }
+})
+
+test('NetEase reads still retry and the credential cannot change their target account', async () => {
+  const received = []
+  const f = wyWriteHarness((_url, options) => {
+    received.push(options.headers.cookie)
+    return {
+      promise:
+        received.length === 1
+          ? Promise.reject(new Error('temporary failure'))
+          : Promise.resolve({ statusCode: 200, body: { code: 200, data: [{ id: 9 }] } }),
+    }
+  })
+  assert.deepEqual(Array.from(await f.sdk.getAllSubAlbumList()), [{ id: 9 }])
+  assert.deepEqual(received, ['MUSIC_U=account-a', 'MUSIC_U=account-a'])
+})
+
+const likeActionHarness = async () => {
+  const settings = { 'common.wy_cookie': 'MUSIC_U=account-a' }
+  let snapshot = pause()
+  let readCount = 0
+  const log = { error() {}, warn() {} }
+  const q = harness()
+  const local = playlistStore(q, {}, [], {
+    settings,
+    wy: {
+      getLikedSongList: () => {
+        readCount++
+        return snapshot.promise
+      },
+    },
+  })
+  const write = pause()
+  const seen = []
+  const actions = load(
+    'src/components/OnlineList/listAction.ts',
+    {
+      '@/core/platformPlaylists': local,
+      '@/config/constant': {},
+      '@/core/list': {},
+      '@/core/player/player': {},
+      '@/core/player/playLater': {},
+      '@/core/player/playInfo': {},
+      '@/utils/listManage': {},
+      '@/core/dislikeList': {},
+      '@/store/player/state': {},
+      '@/utils/musicSdk': {},
+      '@/utils': {},
+      '@/utils/request': {},
+      '@/utils/musicSdk/wy/musicDetail': {},
+      '@/utils/musicSdk/wy/artist': {},
+      '@/utils/musicSdk/wy/utils/crypto.js': {},
+      '@/navigation': {},
+      '@/utils/musicSdk/tx/user': {},
+      '@/utils/musicSdk/kg/utils/api': {},
+      '@/core/platformPlaylistSession': local,
+      '@/store/setting/state': { __esModule: true, default: { setting: settings } },
+      '@/store/user/state': { __esModule: true, default: local.state },
+      '@/store/user/action.ts': local,
+      '@/utils/musicSdk/wy/user': {
+        __esModule: true,
+        default: {
+          likeSong: (id, like) => {
+            seen.push([id, like])
+            return write.promise
+          },
+        },
+      },
+      '@/utils/tools': { toast() {} },
+      '@/utils/log': { log },
+    },
+    { global: { i18n: { t: (key) => key } } }
+  )
+  return {
+    ...local,
+    actions,
+    seen,
+    write,
+    first: snapshot,
+    replaceRead() {
+      snapshot = pause()
+      return snapshot
+    },
+    reads: () => readCount,
+  }
+}
+
+for (const success of [true, false]) {
+  test(
+    'actual like action waits for known state and only a confirmed write invalidates a late refresh (' +
+      success +
+      ')',
+    async () => {
+      const f = await likeActionHarness()
+      const song = { source: 'wy', meta: { songId: 42 } }
+      const account = f.capturePlaylistAccount('wy')
+      const initial = f.refreshPlatformFavoriteSongs(account)
+      await f.actions.handleLikeMusic(song)
+      await tick()
+      assert.deepEqual(f.seen, [])
+      assert.equal(f.reads(), 1)
+      f.first.resolve([42])
+      await initial
+      assert(f.state.wy_liked_song_ids.has('42'))
+
+      const reread = f.replaceRead()
+      const old = f.refreshPlatformFavoriteSongs(account)
+      assert.equal(old, f.refreshPlatformFavoriteSongs(account))
+      await tick()
+      const write = f.actions.handleLikeMusic(song)
+      assert.deepEqual(f.seen, [[42, false]])
+      assert(f.state.wy_liked_song_ids.has('42'))
+      if (success) f.write.resolve(wyOk)
+      else f.write.reject(new Error('write failed'))
+      await write
+      reread.resolve([42])
+      await old
+      assert.equal(f.state.wy_liked_song_ids.has('42'), !success)
+    }
+  )
+}
+
+test('a favorites write invalidates only its own refresh, leaving the other startup reads intact', async () => {
+  const albums = pause()
+  const playlists = pause()
+  const q = harness()
+  const f = playlistStore(q, {
+    getAllFavAlbums: () => albums.promise,
+    getUserPlaylists: () => playlists.promise,
+  })
+  const account = f.capturePlaylistAccount('tx')
+  const first = f.refreshPlatformAlbums('tx')
+  assert.equal(f.refreshPlatformAlbums('tx'), first)
+  const others = f.refreshPlatformPlaylists('tx')
+  await tick()
+  assert(f.commitPlatformWrite(account, 'albums', () => f.addTxSubscribedAlbum({ id: 9 })))
+  albums.resolve([{ id: 12 }])
+  playlists.resolve([{ id: '8' }])
+  await Promise.all([first, others])
+  assert.deepEqual(
+    Array.from(f.state.tx_subscribed_albums, (p) => p.id),
+    [9]
+  )
+  assert.deepEqual(
+    Array.from(f.state.tx_subscribed_playlists, (p) => p.id),
+    ['tx__8']
+  )
+})
+
+test('NetEase same-account rotation accepts a successful write without repeating it', async () => {
+  const pending = pause()
+  const cookies = []
+  const f = wyWriteHarness((_url, options) => {
+    cookies.push(options.headers.cookie)
+    return { promise: pending.promise }
+  })
+  const original = f.capturePlaylistAccount('wy')
+  const write = f.sdk.likeSong(42, false, original)
+  assert(
+    f.applyWyPlaylistSessionRotation(original, 'MUSIC_U=renewed', () => f.update('MUSIC_U=renewed'))
+  )
+  pending.resolve(wyOk)
+  assert.equal((await write).code, 200)
+  assert.deepEqual(cookies, ['MUSIC_U=account-a'])
 })
