@@ -48,8 +48,8 @@ const cookieKeys = {
   kg: 'common.kg_cookie',
 } as const
 
-const loadPlatformUserData = (source: PlaylistPlatform) => {
-  void refreshPlatformLibrary(source).catch((error: unknown) => {
+const loadPlatformUserData = (source: PlaylistPlatform, startup = false) => {
+  void refreshPlatformLibrary(source, startup).catch((error: unknown) => {
     log.warn('LIBRARY user_data_refresh_failed platform=' + source + ' reason=' + String(error))
   })
 }
@@ -97,7 +97,7 @@ export const observePlatformPlaylistAccounts = () => {
 
 export const initPlatformUserData = () => {
   observePlatformPlaylistAccounts()
-  for (const source of platforms) loadPlatformUserData(source)
+  for (const source of platforms) loadPlatformUserData(source, true)
 }
 
 const refreshWyIdentity = (account: PlaylistAccount) =>
@@ -125,9 +125,11 @@ const getQQCollectedPlaylists = async (isFresh: () => boolean) => {
 
 export const refreshPlatformPlaylists = (
   source: PlaylistPlatform,
-  account = capturePlaylistAccount(source)
+  account = capturePlaylistAccount(source),
+  startup = false
 ) => {
   if (!account.cookie) return Promise.resolve()
+  const qqCreatedOnly = source === 'tx' && startup
   return playlistRequests.refresh(
     source,
     account.version,
@@ -147,10 +149,15 @@ export const refreshPlatformPlaylists = (
         case 'tx': {
           const [created, collected] = await Promise.all([
             txUser.getUserPlaylists() as Promise<TxPlaylistInfo[]>,
-            getQQCollectedPlaylists(isFresh),
+            qqCreatedOnly ? [] : getQQCollectedPlaylists(isFresh),
           ])
           const lists = [...created, ...collected].map((p) => ({ ...p, id: 'tx__' + p.id }))
-          return () => setTxSubscribedPlaylists(lists)
+          return () =>
+            setTxSubscribedPlaylists(
+              qqCreatedOnly
+                ? [...lists, ...userState.tx_subscribed_playlists.filter((p) => p.isCollected)]
+                : lists
+            )
         }
         case 'kg': {
           const result = await getKgUserPlaylists(cookie)
@@ -163,7 +170,9 @@ export const refreshPlatformPlaylists = (
         }
       }
     },
-    (apply) => apply?.()
+    (apply) => apply?.(),
+    'playlists',
+    qqCreatedOnly
   )
 }
 
@@ -251,10 +260,10 @@ export const refreshPlatformArtists = (account = capturePlaylistAccount('wy')) =
   )
 }
 
-export const refreshPlatformLibrary = (source: PlaylistPlatform) => {
+export const refreshPlatformLibrary = (source: PlaylistPlatform, startup = false) => {
   const account = capturePlaylistAccount(source)
   if (!account.cookie) return Promise.resolve()
-  const playlists = refreshPlatformPlaylists(source, account)
+  const playlists = refreshPlatformPlaylists(source, account, startup)
   if (source === 'kg') return playlists.then(() => refreshPlatformFavoriteSongs(account))
   const requests = [
     playlists,

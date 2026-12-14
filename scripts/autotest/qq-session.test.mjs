@@ -1140,7 +1140,7 @@ test('NetEase renewal leaves the account version stable; a late renewal cannot r
   assert.equal(settings['common.wy_cookie'], '')
 })
 
-test('foreground cold boot starts all signed-in libraries without waiting or changing playback', async () => {
+test('foreground cold boot keeps the original QQ preload scope without blocking playback', async () => {
   const pending = pause()
   const q = harness()
   const calls = []
@@ -1204,7 +1204,6 @@ test('foreground cold boot starts all signed-in libraries without waiting or cha
   assert.deepEqual(Array.from(playing.queue), ['original-next'])
   const expected = [
     'qq-owned',
-    'qq-collected',
     'qq-likes',
     'qq-albums',
     'wy-identity',
@@ -1220,14 +1219,49 @@ test('foreground cold boot starts all signed-in libraries without waiting or cha
   for (const call of ['wy-likes', 'wy-playlists', 'kg-likes']) assert(calls.includes(call))
   assert.deepEqual(
     Array.from(local.state.tx_subscribed_playlists, (p) => p.id),
-    ['tx__10', 'tx__11']
+    ['tx__10']
   )
   assert(local.state.wy_liked_song_ids.has('7'))
   assert(local.state.kg_liked_song_ids.has('kg-liked'))
   await q.run('hourly')
   for (const cfg of local.config) cfg(['common.tx_cookie'])
   await tick()
-  assert.equal(calls.filter((x) => x.startsWith('qq-')).length, 4)
+  assert.equal(calls.filter((x) => x.startsWith('qq-')).length, 3)
+  await local.refreshPlatformPlaylists('tx')
+  assert.equal(calls.filter((x) => x === 'qq-collected').length, 1)
+  assert.deepEqual(
+    Array.from(local.state.tx_subscribed_playlists, (p) => p.id),
+    ['tx__10', 'tx__11']
+  )
+})
+
+test('opening QQ during cold preload requests the full list and ignores the late partial read', async () => {
+  const old = pause()
+  let owned = 0
+  let collected = 0
+  const local = playlistStore(harness(), {
+    getUserPlaylists: () => (++owned === 1 ? old.promise : Promise.resolve([{ id: '20' }])),
+    getFavPlaylists: async () => {
+      collected++
+      return { list: [{ id: '21', isCollected: true }] }
+    },
+    getFavSongs: async () => ({ list: [] }),
+    getAllFavAlbums: async () => [],
+  })
+  local.initPlatformUserData()
+  await tick()
+  assert.equal(owned, 1)
+  assert.equal(collected, 0)
+  const opened = local.refreshPlatformPlaylists('tx')
+  assert.equal(local.refreshPlatformPlaylists('tx'), opened)
+  await opened
+  old.resolve([{ id: '10' }])
+  await tick()
+  assert.equal(collected, 1)
+  assert.deepEqual(
+    Array.from(local.state.tx_subscribed_playlists, (p) => p.id),
+    ['tx__20', 'tx__21']
+  )
 })
 
 test('a failed or unfinished likes load is not marked ready; the first good read marks it ready', async () => {
