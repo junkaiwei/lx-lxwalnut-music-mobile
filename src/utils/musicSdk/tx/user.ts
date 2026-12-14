@@ -1,3 +1,4 @@
+import { playlistRequests } from '@/core/platformPlaylistRequests'
 /**
  * QQ Music user API module
  * Based on QQMusicApi-source project implementation
@@ -123,9 +124,12 @@ export default {
       }
       const info = extractAccountInfo(ownInfo)
       const nickname = typeof ownInfo.nick === 'string' ? ownInfo.nick.trim() : info.name
-      const returnedId = typeof ownInfo.uin === 'string'
-        ? ownInfo.uin
-        : Number.isSafeInteger(ownInfo.uin) ? String(ownInfo.uin) : ''
+      const returnedId =
+        typeof ownInfo.uin === 'string'
+          ? ownInfo.uin
+          : Number.isSafeInteger(ownInfo.uin)
+            ? String(ownInfo.uin)
+            : ''
       if (
         /^\d+$/.test(returnedId) &&
         returnedId.replace(/^0+(?=\d)/, '') !== musicid &&
@@ -193,38 +197,53 @@ export default {
         throw new Error('Cookie中未找到uin')
       }
 
-      const bodyData = `hostUin=0&hostuin=${uin}&sin=0&size=200&g_tk=5381&loginUin=${uin}&format=json&inCharset=utf8&outCharset=utf-8&notice=0&platform=yqq.json&needNewCode=0`
-
-      const { body } = await withQQBusinessAuth(
-        snapshot,
-        true,
-        async (currentCookie) =>
-          receiveQQJson(
-            httpFetch(`https://${TX_API_HOST}/rsc/fcgi-bin/fcg_user_created_diss`, {
-              method: 'POST',
-              headers: {
-                'User-Agent':
-                  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-                Referer: 'https://y.qq.com/portal/profile.html',
-                Cookie: currentCookie,
-                'Content-Type': 'application/x-www-form-urlencoded',
-                Accept: 'application/json',
-              },
-              body: bodyData,
-            }).promise
-          ),
-        (response) => response.statusCode === 200 && hasQQAuthenticationRejection(response.body)
-      )
-
-      let dissList = body.data?.diss_list || body.data?.disslist
-
-      if (!dissList) {
-        if (body.data?.hostname) {
-          dissList = []
-        } else {
-          throw new Error('获取用户歌单失败')
-        }
+      const size = 200
+      const entries = new Map()
+      let offset = 0
+      for (;;) {
+        if (!isCurrentQQAccount(snapshot)) throw new QQAuthenticationError()
+        const bodyData =
+          'hostUin=0&hostuin=' +
+          uin +
+          '&sin=' +
+          offset +
+          '&size=' +
+          size +
+          '&g_tk=5381&loginUin=' +
+          uin +
+          '&format=json&inCharset=utf8&outCharset=utf-8&notice=0&platform=yqq.json&needNewCode=0'
+        const { body } = await withQQBusinessAuth(
+          captureQQSession(),
+          true,
+          async (currentCookie) =>
+            receiveQQJson(
+              httpFetch(`https://${TX_API_HOST}/rsc/fcgi-bin/fcg_user_created_diss`, {
+                method: 'POST',
+                headers: {
+                  'User-Agent':
+                    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+                  Referer: 'https://y.qq.com/portal/profile.html',
+                  Cookie: currentCookie,
+                  'Content-Type': 'application/x-www-form-urlencoded',
+                  Accept: 'application/json',
+                },
+                body: bodyData,
+              }).promise
+            ),
+          (response) => response.statusCode === 200 && hasQQAuthenticationRejection(response.body)
+        )
+        const data = body?.data
+        const page =
+          data?.diss_list ?? data?.disslist ?? (data?.hostname && offset === 0 ? [] : null)
+        if (!Array.isArray(page)) throw new Error('获取用户歌单失败')
+        const before = entries.size
+        for (const diss of page) entries.set(String(diss.dissid || diss.tid || diss.id), diss)
+        offset += page.length
+        const total = Number(data?.total ?? data?.totalnum ?? 0)
+        if (!data?.hasmore && !(total > offset) && page.length < size) break
+        if (entries.size === before) throw new Error('获取完整 QQ 自建歌单失败')
       }
+      const dissList = [...entries.values()]
 
       const excludeDirids = [202, 205, 206]
       const filteredCreatedList = dissList.filter(
@@ -260,6 +279,7 @@ export default {
         !(error instanceof QQAuthenticationError)
       ) {
         await new Promise((resolve) => setTimeout(resolve, retryDelay))
+        if (!isCurrentQQAccount(snapshot)) throw new QQAuthenticationError()
         return this.getUserPlaylists(retryNum + 1)
       } else {
         throw error
@@ -342,6 +362,7 @@ export default {
         !(error instanceof QQAuthenticationError)
       ) {
         await new Promise((resolve) => setTimeout(resolve, retryDelay))
+        if (!isCurrentQQAccount(snapshot)) throw new QQAuthenticationError()
         return this.getPlaylistDetail(disstid, retryNum + 1)
       } else {
         throw error
@@ -585,6 +606,7 @@ export default {
         `[TX_BATCH_ADD] event=write_ok | dirid=${resultDirId} submitted=${songInfo.length} failed=${failedMids.length}`
       )
 
+      playlistRequests.invalidate('tx', snapshot.accountVersion)
       return {
         success: true,
         message: '添加成功',
@@ -669,6 +691,7 @@ export default {
         !(error instanceof QQAuthenticationError)
       ) {
         await new Promise((resolve) => setTimeout(resolve, retryDelay))
+        if (!isCurrentQQAccount(snapshot)) throw new QQAuthenticationError()
         return this.getFavoritesMusic(page, pageSize, retryNum + 1)
       } else {
         throw error
@@ -696,12 +719,9 @@ export default {
       'music.musicasset.AlbumFavRead',
       'music.srfDissInfo.DissInfo',
     ].includes(module)
-    const playlistWrite =
-      (module === 'music.musicasset.PlaylistBaseWrite' &&
-        (method === 'AddPlaylist' || method === 'DelPlaylist')) ||
-      (module === 'music.musicasset.PlaylistFavWrite' && method === 'CancelFavPlaylist')
+    if (!isCurrentQQAccount(snapshot)) throw new QQAuthenticationError()
     const response = await withQQBusinessAuth(
-      snapshot,
+      captureQQSession(),
       readOnly,
       async (cookie, requestedSession) => {
         const signedPayload = { ...payload, comm: buildAuthComm(cookie, payload?.comm || {}) }
@@ -719,8 +739,7 @@ export default {
           }).promise
         )
       },
-      (response) => response.statusCode === 200 && hasQQAuthenticationRejection(response.body),
-      { allowKeyRotation: readOnly || playlistWrite }
+      (response) => response.statusCode === 200 && hasQQAuthenticationRejection(response.body)
     )
     const { body, statusCode } = response
     if (statusCode !== 200 || (body?.code !== undefined && body.code !== 0) || body?.req_0?.code) {
@@ -771,7 +790,9 @@ export default {
         throw new Error('获取用户自建歌单失败')
       }
 
-      const playlists = body.req_0?.data?.v_playlist || []
+      const data = body.req_0.data
+      if (!data) throw new Error('获取用户自建歌单失败')
+      const playlists = data.v_playlist || []
 
       const excludeDirids = [202, 205, 206]
       const filteredPlaylists = playlists.filter((p: any) => !excludeDirids.includes(p.dirId))
@@ -796,6 +817,7 @@ export default {
         !(error instanceof QQAuthenticationError)
       ) {
         await new Promise((resolve) => setTimeout(resolve, retryDelay))
+        if (!isCurrentQQAccount(snapshot)) throw new QQAuthenticationError()
         return this.getCreatedPlaylists(retryNum + 1)
       }
       throw error
@@ -880,6 +902,7 @@ export default {
         !(error instanceof QQAuthenticationError)
       ) {
         await new Promise((resolve) => setTimeout(resolve, retryDelay))
+        if (!isCurrentQQAccount(snapshot)) throw new QQAuthenticationError()
         return this.getFavSongs(page, pageSize, retryNum + 1)
       }
       throw error
@@ -926,7 +949,8 @@ export default {
         throw new Error('获取收藏歌单失败')
       }
 
-      const data = body.req_0?.data || {}
+      const data = body.req_0.data
+      if (!data) throw new Error('获取收藏歌单失败')
       const playlists = data.v_list || []
       const total = data.total || data.number || 0
 
@@ -948,7 +972,7 @@ export default {
         total,
         page,
         pageSize,
-        hasMore: data.hasmore === 1,
+        hasMore: data.hasmore === 1 || data.hasmore === true,
       }
     } catch (error: any) {
       if (
@@ -957,6 +981,7 @@ export default {
         !(error instanceof QQAuthenticationError)
       ) {
         await new Promise((resolve) => setTimeout(resolve, retryDelay))
+        if (!isCurrentQQAccount(snapshot)) throw new QQAuthenticationError()
         return this.getFavPlaylists(page, pageSize, retryNum + 1)
       }
       throw error
@@ -1055,6 +1080,7 @@ export default {
         throw new Error(`删除歌曲失败，错误码: ${retCode}`)
       }
 
+      playlistRequests.invalidate('tx', snapshot.accountVersion)
       return {
         success: true,
         message: '删除成功',
@@ -1111,6 +1137,7 @@ export default {
         throw new Error(`删除歌单失败，错误码: ${retCode}`)
       }
 
+      playlistRequests.invalidate('tx', snapshot.accountVersion)
       return {
         success: true,
         message: '删除成功',
@@ -1162,6 +1189,7 @@ export default {
 
       const newDirid = body?.req_0?.data?.dirid
 
+      playlistRequests.invalidate('tx', snapshot.accountVersion)
       return {
         success: true,
         message: '创建成功',
@@ -1282,7 +1310,7 @@ export default {
   async likeSong(songMid: string, like: boolean): Promise<boolean> {
     const snapshot = captureQQSession()
     const likedListId = await this.getLikedListId()
-    if (!isCurrentQQSession(snapshot)) throw new QQAuthenticationError()
+    if (!isCurrentQQAccount(snapshot)) throw new QQAuthenticationError()
     if (!likedListId) {
       throw new Error('未找到"我喜欢"歌单')
     }
@@ -1333,7 +1361,7 @@ export default {
       if (outerCode !== undefined && outerCode !== 0) {
         throw new Error(`收藏专辑失败，服务端拒绝(外层code=${outerCode})`)
       }
-      if (innerCode !== undefined && innerCode !== 0) {
+      if (innerCode !== 0) {
         throw new Error(`收藏专辑失败(错误码: ${innerCode})`)
       }
       if (result !== undefined && result !== 0) {
@@ -1419,7 +1447,7 @@ export default {
         total,
         page,
         pageSize: num,
-        hasMore: data.hasmore === 1,
+        hasMore: data.hasmore === 1 || data.hasmore === true,
       }
     } catch (error: any) {
       if (
@@ -1428,6 +1456,7 @@ export default {
         !(error instanceof QQAuthenticationError)
       ) {
         await new Promise((resolve) => setTimeout(resolve, retryDelay))
+        if (!isCurrentQQAccount(snapshot)) throw new QQAuthenticationError()
         return this.getFavAlbums(page, num, retryNum + 1)
       }
       throw error
@@ -1475,7 +1504,7 @@ export default {
       if (outerCode !== undefined && outerCode !== 0) {
         throw new Error(`${isFav ? '收藏' : '取消收藏'}歌单失败，服务端拒绝(外层code=${outerCode})`)
       }
-      if (innerCode !== undefined && innerCode !== 0) {
+      if (innerCode !== 0) {
         throw new Error(`${isFav ? '收藏' : '取消收藏'}歌单失败(错误码: ${innerCode})`)
       }
       if (result !== undefined && result !== 0) {
@@ -1485,6 +1514,7 @@ export default {
         throw new Error(`${isFav ? '收藏' : '取消收藏'}歌单失败：服务器未确认写入`)
       }
 
+      playlistRequests.invalidate('tx', snapshot.accountVersion)
       return { success: true, message: isFav ? '收藏成功' : '已取消收藏' }
     } catch (error: any) {
       txLog.error(
@@ -1503,7 +1533,9 @@ export default {
     const maxPages = 20
     let allAlbums: any[] = []
     let page = 1
+    const snapshot = captureQQSession()
     while (page <= maxPages) {
+      if (!isCurrentQQAccount(snapshot)) throw new QQAuthenticationError()
       const result = await this.getFavAlbums(page, limit)
       const list = result?.list || []
       allAlbums = allAlbums.concat(list)

@@ -1,3 +1,4 @@
+import { capturePlaylistAccount, isCurrentPlaylistAccount } from './platformPlaylistSession'
 import songlistState, {
   type TagInfo,
   type ListDetailInfo,
@@ -142,11 +143,15 @@ const getListDetailLimit = async (
     `[LIST][detail] fetch_start source=${source} id=${id} page=${page} upstream_page=${sourcePage + 1}`
   )
 
+  const account =
+    source === 'tx' || source === 'wy' || source === 'kg'
+      ? capturePlaylistAccount(source)
+      : undefined
+
   return (
     musicSdk[source]?.songList.getListDetail(id, sourcePage + 1).then((result: ListDetailInfo) => {
-      if (listCache !== cache.get(listKey)) {
-        cache.set(listKey, (listCache = new Map()))
-      }
+      if (listCache !== cache.get(listKey) || (account && !isCurrentPlaylistAccount(account)))
+        throw new Error('歌单请求已失效')
       result.list = deduplicationList(
         result.list.map((m) => toNewMusicInfo(m)).filter(Boolean) as LX.Music.MusicInfoOnline[]
       )
@@ -345,6 +350,12 @@ export const forEachListDetailPage = async (
     `source=${source} id=${id} pages=${stat.pages} total=${stat.total} costMs=${stat.costMs} isRefresh=${isRefresh}`
   )
   return stat
+}
+
+export const resetPlatformPlaylistDetail = (source: 'wy' | 'tx' | 'kg') => {
+  const prefix = 'sdetail__' + source + '__'
+  for (const key of cache.keys()) if (key.startsWith(prefix)) cache.delete(key)
+  if (songlistState.listDetailInfo.source === source) songlistActions.clearListDetail()
 }
 
 export const clearListDetailCache = (source: LX.OnlineSource, id: string) => {

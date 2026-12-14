@@ -13,19 +13,26 @@ export const bindQQSession = (account: NonNullable<typeof session>) => {
   session = account
 }
 
-export const captureQQSession = (): QQSessionSnapshot =>
-  session?.observe() ?? {
-    cookie: normalizeQQCookie(settingState.setting['common.tx_cookie']),
-    version: 0,
-    accountVersion: 0,
-  }
+let fallback: QQSessionSnapshot = { cookie: '', version: 0, accountVersion: 0 }
+
+export const captureQQSession = (): QQSessionSnapshot => {
+  if (session) return session.observe()
+  const cookie = normalizeQQCookie(settingState.setting['common.tx_cookie'])
+  if (fallback.cookie !== cookie)
+    fallback = {
+      cookie,
+      version: fallback.version + 1,
+      accountVersion: fallback.accountVersion + 1,
+    }
+  return fallback
+}
 
 export const isCurrentQQSession = (snapshot: QQSessionSnapshot) => {
   const current = captureQQSession()
   return snapshot.version === current.version && snapshot.cookie === current.cookie
 }
 
-export const isCurrentQQAccount = (snapshot: QQSessionSnapshot) =>
+export const isCurrentQQAccount = (snapshot: Pick<QQSessionSnapshot, 'accountVersion'>) =>
   snapshot.accountVersion === captureQQSession().accountVersion
 
 export const verifyQQBusinessRejection = (snapshot: QQSessionSnapshot) =>
@@ -43,14 +50,12 @@ export const withQQBusinessAuth = async <Response>(
   snapshot: QQSessionSnapshot,
   readOnly: boolean,
   request: (cookie: string, session: QQSessionSnapshot) => Promise<Response>,
-  rejected: (response: Response) => boolean,
-  { allowKeyRotation = readOnly } = {}
+  rejected: (response: Response) => boolean
 ) => {
   if (!isCurrentQQSession(snapshot)) throw new QQAuthenticationError()
   const response = await request(snapshot.cookie, snapshot)
-  // Accept eligible responses across our own key rotation, without replaying a write.
-  if (allowKeyRotation ? !isCurrentQQAccount(snapshot) : !isCurrentQQSession(snapshot))
-    throw new QQAuthenticationError()
+  // A refresh rotates the key, not the account that owns the response.
+  if (!isCurrentQQAccount(snapshot)) throw new QQAuthenticationError()
   if (!rejected(response)) return response
 
   const verification = verifyQQBusinessRejection(snapshot)

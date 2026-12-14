@@ -1,3 +1,8 @@
+import {
+  applyWyPlaylistSessionRotation,
+  capturePlaylistAccount,
+} from '@/core/platformPlaylistSession'
+import { sanitizeCookie } from '@/utils/cookie'
 import { httpFetch } from '../../request'
 import { weapi, eapi } from './utils/crypto'
 import { buildEapiHeader, forceOsxCookie } from './utils'
@@ -60,6 +65,9 @@ export default {
 
   async refreshLoginToken(cookie, force = false) {
     if (!cookie) return { success: false, reason: 'no cookie' }
+    const account = capturePlaylistAccount('wy')
+    if (sanitizeCookie(account.cookie) !== sanitizeCookie(cookie))
+      return { success: false, reason: 'stale' }
     const REFRESH_INTERVAL = 1 * 60 * 60 * 1000
     if (!force && Date.now() - lastTokenRefreshAt < REFRESH_INTERVAL) {
       return { success: true, skipped: true }
@@ -90,6 +98,17 @@ export default {
         return { success: false, reason }
       }
 
+      const newCookie = result.musicU
+        ? cookie + '; MUSIC_U=' + result.musicU + (result.csrf ? '; __csrf=' + result.csrf : '')
+        : cookie
+      if (
+        result.musicU &&
+        !applyWyPlaylistSessionRotation(account, newCookie, () => {
+          global.app_event.emit('wy-cookie-set', newCookie)
+        })
+      )
+        return { success: false, reason: 'stale' }
+      lastRefreshCookie = newCookie
       lastTokenRefreshAt = Date.now()
       if (!refreshTimer) {
         refreshTimer = setInterval(() => {
@@ -97,13 +116,6 @@ export default {
         }, REFRESH_INTERVAL)
       }
 
-      const newCookie = result.musicU
-        ? `${cookie}; MUSIC_U=${result.musicU}${result.csrf ? `; __csrf=${result.csrf}` : ''}`
-        : cookie
-      if (result.musicU) {
-        lastRefreshCookie = newCookie
-        global.app_event.emit('wy-cookie-set', newCookie)
-      }
       return { success: true }
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error ?? 'unknown error')
@@ -250,31 +262,36 @@ export default {
     const retryDelay = 200
     try {
       const csrfToken = (cookie.match(/_csrf=([^(;|$)]+)/) || [])[1]
-      const requestObj = httpFetch('https://music.163.com/weapi/user/playlist', {
-        method: 'post',
-        headers: {
-          'User-Agent':
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/108.0.0.0 Safari/537.36 Edg/108.0.1462.54',
-          origin: 'https://music.163.com',
-          Referer: `https://music.163.com/user/home?id=${uid}`,
-          cookie,
-        },
-        form: weapi({
-          uid,
-          limit: 1000,
-          offset: 0,
-          includeVideo: true,
-          csrf_token: csrfToken || '',
-        }),
-      })
-      const { body } = await requestObj.promise
-      if (body.code !== 200) throw new Error('获取用户歌单失败')
-      /*
-        The playlist list feeds the "mine" page song counts. Normalize here so the contract is
-        fixed regardless of which count field the upstream response actually carries; without an
-        explicit map the value is simply absent and the row renders without a count.
-      */
-      const list = Array.isArray(body.playlist) ? body.playlist : []
+      const rows = new Map()
+      const limit = 1000
+      let offset = 0
+      while (true) {
+        const requestObj = httpFetch('https://music.163.com/weapi/user/playlist', {
+          method: 'post',
+          headers: {
+            'User-Agent':
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/108.0.0.0 Safari/537.36 Edg/108.0.1462.54',
+            origin: 'https://music.163.com',
+            Referer: `https://music.163.com/user/home?id=${uid}`,
+            cookie,
+          },
+          form: weapi({
+            uid,
+            limit,
+            offset,
+            includeVideo: true,
+            csrf_token: csrfToken || '',
+          }),
+        })
+        const { body } = await requestObj.promise
+        if (body?.code !== 200 || !Array.isArray(body.playlist)) throw new Error('获取用户歌单失败')
+        const before = rows.size
+        for (const item of body.playlist) rows.set(String(item.id), item)
+        if (!(body.more === true || body.more === 1)) break
+        if (rows.size === before) throw new Error('获取完整网易歌单失败')
+        offset += body.playlist.length
+      }
+      const list = [...rows.values()]
       // First positive candidate wins: `??` would stop at a present-but-zero field and lose the
       // real count behind it, which is exactly the case this fallback has to survive.
       const pickCount = (p) => {
@@ -313,115 +330,72 @@ export default {
     }
   },
 
-  async createPlaylist(name, privacy = '10', retryNum = 0) {
-    const maxRetries = 3
-    const retryDelay = 200
-    try {
-      const data = {
-        name,
-        privacy,
-        type: 'NORMAL',
-      }
-      const cookie = settingState.setting['common.wy_cookie']
-      const csrfToken = (cookie.match(/_csrf=([^(;|$)]+)/) || [])[1]
-      const { body } = await httpFetch('https://music.163.com/weapi/playlist/create', {
-        method: 'post',
-        headers: {
-          'User-Agent':
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/108.0.0.0 Safari/537.36 Edg/108.0.1462.54',
-          origin: 'https://music.163.com',
-          Referer: 'https://music.163.com',
-          cookie,
-        },
-        form: weapi({ ...data, csrf_token: csrfToken || '' }),
-      }).promise
-      if (body.code !== 200) throw new Error(body.message || '创建歌单失败')
-      return body.playlist
-    } catch (error) {
-      if (retryNum < maxRetries) {
-        await new Promise((resolve) => setTimeout(resolve, retryDelay))
-        return this.createPlaylist(name, privacy, retryNum + 1)
-      } else {
-        console.error(
-          'WY_USER event=create_playlist_failed reason=retry_exhausted error=',
-          error instanceof Error ? error.message : error
-        )
-        throw error
-      }
+  async createPlaylist(name, privacy = '10') {
+    const data = {
+      name,
+      privacy,
+      type: 'NORMAL',
     }
+    const cookie = settingState.setting['common.wy_cookie']
+    const csrfToken = (cookie.match(/_csrf=([^(;|$)]+)/) || [])[1]
+    const { body } = await httpFetch('https://music.163.com/weapi/playlist/create', {
+      method: 'post',
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/108.0.0.0 Safari/537.36 Edg/108.0.1462.54',
+        origin: 'https://music.163.com',
+        Referer: 'https://music.163.com',
+        cookie,
+      },
+      form: weapi({ ...data, csrf_token: csrfToken || '' }),
+    }).promise
+    if (body.code !== 200) throw new Error(body.message || '创建歌单失败')
+    return body.playlist
   },
 
-  async deletePlaylist(id, retryNum = 0) {
-    const maxRetries = 3
-    const retryDelay = 200
-    try {
-      const data = {
-        ids: '[' + id + ']',
-      }
-      const cookie = settingState.setting['common.wy_cookie']
-      const csrfToken = (cookie.match(/_csrf=([^(;|$)]+)/) || [])[1]
-      const { body } = await httpFetch('https://music.163.com/weapi/playlist/remove', {
-        method: 'post',
-        headers: {
-          'User-Agent':
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/108.0.0.0 Safari/537.36 Edg/108.0.1462.54',
-          origin: 'https://music.163.com',
-          Referer: 'https://music.163.com',
-          cookie,
-        },
-        form: weapi({ ...data, csrf_token: csrfToken || '' }),
-      }).promise
-      if (body.code !== 200) throw new Error(body.message || '删除歌单失败')
-      return body
-    } catch (error) {
-      if (retryNum < maxRetries) {
-        await new Promise((resolve) => setTimeout(resolve, retryDelay))
-        return this.deletePlaylist(id, retryNum + 1)
-      } else {
-        console.error(
-          'WY_USER event=delete_playlist_failed reason=retry_exhausted error=',
-          error instanceof Error ? error.message : error
-        )
-        throw error
-      }
+  async deletePlaylist(id) {
+    const data = {
+      ids: '[' + id + ']',
     }
+    const cookie = settingState.setting['common.wy_cookie']
+    const csrfToken = (cookie.match(/_csrf=([^(;|$)]+)/) || [])[1]
+    const { body } = await httpFetch('https://music.163.com/weapi/playlist/remove', {
+      method: 'post',
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/108.0.0.0 Safari/537.36 Edg/108.0.1462.54',
+        origin: 'https://music.163.com',
+        Referer: 'https://music.163.com',
+        cookie,
+      },
+      form: weapi({ ...data, csrf_token: csrfToken || '' }),
+    }).promise
+    if (body.code !== 200) throw new Error(body.message || '删除歌单失败')
+    return body
   },
 
-  async updatePlaylist(id, name, desc = '', retryNum = 0) {
-    const maxRetries = 3
-    const retryDelay = 200
-    try {
-      const data = {
-        '/api/playlist/desc/update': `{"id":${id},"desc":"${desc}"}`,
-        '/api/playlist/update/name': `{"id":${id},"name":"${name}"}`,
-      }
-      const cookie = settingState.setting['common.wy_cookie']
-      const csrfToken = (cookie.match(/_csrf=([^(;|$)]+)/) || [])[1]
-      const { body } = await httpFetch('https://music.163.com/weapi/batch', {
-        method: 'post',
-        headers: {
-          'User-Agent':
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36 Edg/108.0.1462.54',
-          origin: 'https://music.163.com',
-          Referer: 'https://music.163.com',
-          cookie,
-        },
-        form: weapi({ ...data, csrf_token: csrfToken || '' }),
-      }).promise
-      if (body.code !== 200) throw new Error(body.message || '编辑歌单失败')
-      return body
-    } catch (error) {
-      if (retryNum < maxRetries) {
-        await new Promise((resolve) => setTimeout(resolve, retryDelay))
-        return this.updatePlaylist(id, name, desc, retryNum + 1)
-      } else {
-        console.error(
-          'WY_USER event=update_playlist_failed reason=retry_exhausted error=',
-          error instanceof Error ? error.message : error
-        )
-        throw error
-      }
+  async updatePlaylist(id, name, desc = '') {
+    const data = {
+      '/api/playlist/desc/update': `{"id":${id},"desc":"${desc}"}`,
+      '/api/playlist/update/name': `{"id":${id},"name":"${name}"}`,
     }
+    const cookie = settingState.setting['common.wy_cookie']
+    const csrfToken = (cookie.match(/_csrf=([^(;|$)]+)/) || [])[1]
+    const { body } = await httpFetch('https://music.163.com/weapi/batch', {
+      method: 'post',
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36 Edg/108.0.1462.54',
+        origin: 'https://music.163.com',
+        Referer: 'https://music.163.com',
+        cookie,
+      },
+      form: weapi({ ...data, csrf_token: csrfToken || '' }),
+    }).promise
+    /** @type {{code?: number, message?: string, '/api/playlist/update/name'?: {code?: number, message?: string}, '/api/playlist/desc/update'?: {code?: number, message?: string}}} */
+    const result = /** @type {any} */ (body)
+    if (result?.code !== 200) throw new Error(result?.message || '编辑歌单失败')
+    return result
   },
 
   async manipulatePlaylistTracks(op, pid, tracks, retryNum = 0) {
@@ -650,9 +624,7 @@ export default {
     }
   },
 
-  async subPlaylist(id, isSub, retryNum = 0) {
-    const maxRetries = 3
-    const retryDelay = 200
+  async subPlaylist(id, isSub) {
     const cookie = settingState.setting['common.wy_cookie']
     if (!cookie) return Promise.reject(new Error('未设置Cookie'))
 
@@ -673,20 +645,11 @@ export default {
       }),
     })
 
-    try {
-      const { body, statusCode } = await requestObj.promise
-      if (statusCode !== 200 || body.code !== 200) {
-        throw new Error((body && body.message) || '操作失败，可能是Cookie已失效，请重新登录')
-      }
-      return body
-    } catch (error) {
-      if (retryNum < maxRetries - 1) {
-        await new Promise((resolve) => setTimeout(resolve, retryDelay))
-        return this.subPlaylist(id, isSub, retryNum + 1)
-      } else {
-        throw error
-      }
+    const { body, statusCode } = await requestObj.promise
+    if (statusCode !== 200 || body.code !== 200) {
+      throw new Error((body && body.message) || '操作失败，可能是Cookie已失效，请重新登录')
     }
+    return body
   },
 
   async scrobble(songId, sourceId, duration, retryNum = 0) {

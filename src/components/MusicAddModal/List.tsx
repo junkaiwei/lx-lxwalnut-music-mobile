@@ -1,9 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { ScrollView, TouchableOpacity, View } from 'react-native'
 
 import Text from '@/components/common/Text'
 import { useMyList } from '@/store/list/hook'
-import { refreshQQCreatedPlaylists } from '@/core/qqPlaylists'
 import ListItem, { styles as listStyles } from './ListItem'
 import CreateUserList from './CreateUserList'
 import { useWindowSize } from '@/utils/hooks'
@@ -16,15 +15,8 @@ import {
   useWyUid,
   useTxSubscribedPlaylists,
   useKgSubscribedPlaylists,
+  useOnDemandPlatformPlaylists,
 } from '@/store/user/hook.ts'
-import {
-  setKgSubscribedPlaylists,
-  setWySubscribedPlaylists,
-} from '@/store/user/action'
-import wyUserApi from '@/utils/musicSdk/wy/user'
-import { getUserPlaylists as getKgUserPlaylists } from '@/utils/musicSdk/kg/utils/api'
-import settingState from '@/store/setting/state'
-import { log } from '@/utils/log'
 
 const styles = createStyle({
   list: {
@@ -45,7 +37,7 @@ const EditListItem = ({
   playlistType,
 }: {
   itemWidth: number
-  playlistType: 'local' | 'online'
+  playlistType: 'local' | 'wy' | 'tx' | 'kg'
 }) => {
   const [isEdit, setEdit] = useState(false)
   const theme = useTheme()
@@ -101,77 +93,14 @@ export default ({
   const txPlaylists = useTxSubscribedPlaylists()
   const kgPlaylists = useKgSubscribedPlaylists()
   const uid = useWyUid()
-  const [isRefreshing, setIsRefreshing] = useState(false)
-
-  const refreshOnlinePlaylists = useCallback(
-    async (type: 'wy' | 'tx' | 'kg') => {
-      if (isRefreshing) return
-      setIsRefreshing(true)
-      try {
-        if (type === 'wy') {
-          const cookie = settingState.setting['common.wy_cookie']
-          if (!cookie) return
-          const wyUid = await wyUserApi.getUid(cookie)
-          if (!wyUid) return
-          const playlists = await wyUserApi.getUserPlaylists(wyUid, cookie)
-          const formatted = playlists.map((p: any) => ({
-            id: p.id,
-            userId: p.userId || p.creator?.userId,
-            name: p.name,
-            coverImgUrl: p.coverImgUrl || p.picUrl || '',
-            trackCount: p.trackCount || 0,
-            description: p.description || '',
-            creator: p.creator,
-          }))
-          setWySubscribedPlaylists(formatted)
-        } else if (type === 'tx') {
-          const cookie = settingState.setting['common.tx_cookie']
-          if (!cookie) return
-          await refreshQQCreatedPlaylists()
-        } else if (type === 'kg') {
-          const cookie = settingState.setting['common.kg_cookie']
-          if (!cookie) return
-          const result = await getKgUserPlaylists(cookie)
-          if (result.success && result.data) {
-            const allPlaylists = [
-              ...(result.data.createdList || []),
-              ...(result.data.collectedList || []),
-            ]
-            const formatted = allPlaylists.map((p: any) => ({
-              id: p.id || `kg_${p.listid}`,
-              listid: p.listid,
-              name: p.name,
-              cover: p.cover,
-              songCount: p.songCount,
-              desc: p.desc,
-              isCollected: p.isCollected || false,
-            }))
-            setKgSubscribedPlaylists(formatted)
-          }
-        }
-      } catch (err: any) {
-        log.warn(
-          `LIBRARY playlist_refresh_failed platform=${type} reason=${err?.message ?? 'unknown'} action=keep_old`
-        )
-      } finally {
-        setIsRefreshing(false)
-      }
-    },
-    [isRefreshing]
-  )
-
-  useEffect(() => {
-    if (playlistType !== 'local') {
-      void refreshOnlinePlaylists(playlistType)
-    }
-  }, [playlistType])
+  useOnDemandPlatformPlaylists(playlistType)
 
   const allList = useMemo(() => {
     if (playlistType === 'wy') {
       return onlinePlaylists.filter((p) => String(p.userId) === String(uid))
     }
     if (playlistType === 'tx') {
-      return txPlaylists
+      return txPlaylists.filter((p) => !p.isCollected)
     }
     if (playlistType === 'kg') {
       return kgPlaylists

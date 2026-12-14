@@ -16,6 +16,7 @@ const {
   qqRenewalDue,
 } = require('../../.tmp/autotest/src/utils/musicSdk/tx/qqCookie.js')
 const { createQQSession } = require('../../.tmp/autotest/src/utils/musicSdk/tx/qqSession.js')
+const playlistRequestModule = require('../../.tmp/autotest/src/core/platformPlaylistRequests.js')
 
 const NOW = 1700000000000
 const payload = (id = '12345', key = 'fake-old', created = NOW - QQ_RENEW_AGE) =>
@@ -332,12 +333,20 @@ test('web renewal uses the verified QQ request format and merges sparse or 72-ho
     },
   })
   const id = '90071992547409931234'
-  const original = payload(id) + '; tmeLoginType=7; misc=x=y&z=1; psrf_musickey_expiresAt=1700002000'
+  const original =
+    payload(id) + '; tmeLoginType=7; misc=x=y&z=1; psrf_musickey_expiresAt=1700002000'
   const result = await requestQQCredentialRenewal(original)
   const { comm, req_0: request } = JSON.parse(bodySent)
   assert.match(bodySent, new RegExp(`"uin":${id},`))
   assert.match(bodySent, new RegExp(`"musicid":${id},`))
-  assert.deepEqual(comm, { uin: Number(id), format: 'json', ct: 24, cv: 0, authst: 'fake-old', tmeLoginType: 7 })
+  assert.deepEqual(comm, {
+    uin: Number(id),
+    format: 'json',
+    ct: 24,
+    cv: 0,
+    authst: 'fake-old',
+    tmeLoginType: 7,
+  })
   assert.equal(request.param.str_musicid, id)
   assert.equal(result.result, 'ok')
   const merged = parseQQCookieCredential(result.cookie)
@@ -352,7 +361,10 @@ test('web renewal uses the verified QQ request format and merges sparse or 72-ho
   keyExpiresIn = 259200
   const timed = await requestQQCredentialRenewal(original)
   assert.equal(timed.result, 'ok')
-  assert.equal(parseQQCookieCredential(timed.cookie).get('psrf_musickey_expiresAt'), String(NOW / 1000 + 259200))
+  assert.equal(
+    parseQQCookieCredential(timed.cookie).get('psrf_musickey_expiresAt'),
+    String(NOW / 1000 + 259200)
+  )
   assert.ok(!logs.join('\n').includes('fake-new'))
   responseCode = 1000
   assert.equal((await requestQQCredentialRenewal(original)).result, 'rejected')
@@ -426,6 +438,7 @@ test('web identity accepts only an authenticated self-profile response, not an e
   let body = { code: 0 }
   let wire
   const { default: user } = load('src/utils/musicSdk/tx/user.ts', {
+    '@/core/platformPlaylistRequests': playlistRequestModule,
     '../../request': {},
     './utils/crypto': {},
     '@/utils/log': {},
@@ -485,6 +498,7 @@ test('QQ library requests keep the legacy login type when the web renewal type d
   const calls = []
   const signedBodies = []
   const { default: user } = load('src/utils/musicSdk/tx/user.ts', {
+    '@/core/platformPlaylistRequests': playlistRequestModule,
     '../../request': {
       httpFetch: (_, { body, headers }) => {
         assert.equal(headers.Cookie, cookie)
@@ -500,7 +514,10 @@ test('QQ library requests keep the legacy login type when the web renewal type d
               }
             : { songlist: [{ id: 42, title: 'Track' }], dirinfo: { songCount: 1 } }
         return {
-          promise: Promise.resolve({ statusCode: 200, body: { code: 0, req_0: { code: 0, data } } }),
+          promise: Promise.resolve({
+            statusCode: 200,
+            body: { code: 0, req_0: { code: 0, data } },
+          }),
         }
       },
     },
@@ -561,9 +578,8 @@ const loadQQPlaylistDetail = (mode, data, reqCode = 0) => {
           return { promise: Promise.resolve({}) }
         },
       },
-      '@/store/setting/state': { setting: { 'common.tx_cookie': cookie } },
       './qqCookie': txCookieModule,
-      './qqSessionAccess': {},
+      './qqSessionAccess': businessAccess(harness({ original: cookie })),
       '@/utils/log': { log: { warn: () => {} } },
     },
     { console: { log: () => {} } }
@@ -611,22 +627,59 @@ test('QQ keeps the original song mapping for a populated playlist', async () => 
   assert.deepEqual(requests, ['signed'])
 })
 
-const playlistStore = (q, user, initial = []) => {
+const playlistStore = (q, user, initial = [], platformMocks = {}) => {
   const events = []
+  const config = []
   const { default: state } = load('src/store/user/state.ts', {})
   state.tx_subscribed_playlists = initial
+  const storeEvent = new Proxy(
+    {
+      on: (name, listener) => {
+        if (name === 'configUpdated') config.push(listener)
+      },
+    },
+    {
+      get(target, key) {
+        return (
+          target[key] ??
+          (() => {
+            if (key === 'txSubscribedPlaylistsChanged') events.push(true)
+          })
+        )
+      },
+    }
+  )
+  const globals = { global: { state_event: storeEvent } }
+  const settings = platformMocks.settings ?? {}
+  const session = load('src/core/platformPlaylistSession.ts', {
+    '@/store/setting/state': { __esModule: true, default: { setting: settings } },
+    '@/utils/musicSdk/tx/qqSessionAccess': businessAccess(q),
+  })
+  const requests = {
+    ...playlistRequestModule,
+    playlistRequests: playlistRequestModule.createPlaylistRequests(),
+  }
   const actions = load(
     'src/store/user/action.ts',
     { './state': { __esModule: true, default: state } },
-    { global: { state_event: { txSubscribedPlaylistsChanged: () => events.push(true) } } }
+    globals
   )
-  const core = load('src/core/qqPlaylists.ts', {
-    '@/store/user/action': actions,
-    '@/store/user/state': { __esModule: true, default: state },
-    '@/utils/musicSdk/tx/user': { __esModule: true, default: user },
-    '@/utils/musicSdk/tx/qqSessionAccess': businessAccess(q),
-  })
-  return { ...core, ...actions, state, events }
+  const core = load(
+    'src/core/platformPlaylists.ts',
+    {
+      '@/store/user/action': actions,
+      '@/core/songlist': { resetPlatformPlaylistDetail: () => {} },
+      '@/store/user/state': { __esModule: true, default: state },
+      '@/utils/musicSdk/tx/user': { __esModule: true, default: user },
+      '@/utils/musicSdk/wy/user': { __esModule: true, default: platformMocks.wy ?? {} },
+      '@/utils/musicSdk/kg/utils/api': platformMocks.kg ?? {},
+      './platformPlaylistSession': session,
+      './platformPlaylistRequests': requests,
+    },
+    globals
+  )
+  core.observePlatformPlaylistAccounts()
+  return { ...core, ...session, ...actions, state, events, config, requests }
 }
 
 test('refresh after QQ playlist creation includes both groups and reads all favorite pages', async () => {
@@ -638,20 +691,19 @@ test('refresh after QQ playlist creation includes both groups and reads all favo
       return { list: [{ id: String(20 + page), isCollected: true }], hasMore: page === 1, total: 2 }
     },
   })
-  await local.refreshQQPlaylists()
+  await local.refreshPlatformPlaylists('tx')
   assert.deepEqual(pages, [
-    [1, 200],
-    [2, 200],
+    [1, 30],
+    [2, 30],
   ])
-  assert.deepEqual(Array.from(local.state.tx_subscribed_playlists, (p) => p.id), [
-    'tx__10',
-    'tx__21',
-    'tx__22',
-  ])
+  assert.deepEqual(
+    Array.from(local.state.tx_subscribed_playlists, (p) => p.id),
+    ['tx__10', 'tx__21', 'tx__22']
+  )
   assert.equal(local.events.length, 1)
 })
 
-test('created-only refresh and a failed complete refresh keep existing QQ favorites', async () => {
+test('a failed complete refresh keeps existing QQ favorites', async () => {
   const favorite = { id: 'tx__23', isCollected: true }
   const local = playlistStore(
     harness(),
@@ -663,12 +715,11 @@ test('created-only refresh and a failed complete refresh keep existing QQ favori
     },
     [favorite]
   )
-  await local.refreshQQCreatedPlaylists()
   const existing = local.state.tx_subscribed_playlists
-  assert.equal(existing[1], favorite)
-  await assert.rejects(local.refreshQQPlaylists(), /connection failed/)
+  assert.equal(existing[0], favorite)
+  await assert.rejects(local.refreshPlatformPlaylists('tx'), /connection failed/)
   assert.equal(local.state.tx_subscribed_playlists, existing)
-  assert.equal(local.events.length, 1)
+  assert.equal(local.events.length, 0)
 })
 
 test('late QQ playlist refresh does not publish data from an account that was replaced', async () => {
@@ -678,7 +729,7 @@ test('late QQ playlist refresh does not publish data from an account that was re
     getUserPlaylists: () => created.promise,
     getFavPlaylists: async () => ({ list: [], total: 0 }),
   })
-  const refresh = local.refreshQQPlaylists()
+  const refresh = local.refreshPlatformPlaylists('tx')
   q.replace(payload('23456'))
   created.resolve([{ id: '12', isCollected: false }])
   assert.equal(await refresh, undefined)
@@ -705,8 +756,20 @@ const pendingPlaylistWrite = (q) => {
   const calls = []
   const log = { warn() {}, error() {} }
   const { default: user } = load('src/utils/musicSdk/tx/user.ts', {
+    '@/core/platformPlaylistRequests': playlistRequestModule,
     '../../request': {
       httpFetch: (_, { body }) => {
+        if (body.req_0.method === 'GetPlaylistByUin') {
+          return {
+            promise: Promise.resolve({
+              statusCode: 200,
+              body: {
+                code: 0,
+                req_0: { code: 0, data: { v_playlist: [{ tid: 12, dirId: 10 }] } },
+              },
+            }),
+          }
+        }
         calls.push(body.req_0.method)
         sent.resolve()
         return { promise: reply.promise }
@@ -724,15 +787,27 @@ const pendingPlaylistWrite = (q) => {
   return { user, sent, reply, calls }
 }
 
-const writeReply = (businessCode = 0) => ({
+const writeReply = (businessCode = 0, method = '') => ({
   statusCode: 200,
-  body: { code: 0, req_0: { code: 0, data: { retCode: businessCode, result: businessCode } } },
+  body: {
+    code: 0,
+    req_0: {
+      code: 0,
+      data: {
+        retCode: businessCode,
+        result: method === 'AddSonglist' && businessCode === 0 ? { dirId: 10 } : businessCode,
+      },
+    },
+  },
 })
 
 for (const [method, run] of [
   ['AddPlaylist', (user) => user.createPlaylist('new')],
   ['DelPlaylist', (user) => user.deletePlaylist(10)],
+  ['FavPlaylist', (user) => user.favPlaylist(12, true)],
   ['CancelFavPlaylist', (user) => user.favPlaylist(12, false)],
+  ['AddSonglist', (user) => user.addSongToPlaylist('12', ['200'])],
+  ['DelSonglist', (user) => user.removeSongFromPlaylist('12', ['200'])],
 ]) {
   test(`QQ ${method} accepts a successful in-flight response after same-account renewal, once`, async () => {
     const q = harness()
@@ -742,7 +817,7 @@ for (const [method, run] of [
     await sent.promise
     assert.equal((await q.run('hourly')).rotated, true)
     assert.equal(q.observe().accountVersion, original.accountVersion)
-    reply.resolve(writeReply())
+    reply.resolve(writeReply(0, method))
     assert.equal((await result).success, true)
     assert.deepEqual(calls, [method])
   })
@@ -770,4 +845,273 @@ test('QQ playlist write rejected by the server after renewal is not replayed', a
   await assert.rejects(result, QQAuthenticationError)
   assert.deepEqual(calls, ['DelPlaylist'])
   assert.equal(q.calls.length, 1)
+})
+
+const tick = () => new Promise((resolve) => setImmediate(resolve))
+
+test('Mine and add-song demand load only the current platform; same-account renewal does not reload', async () => {
+  const settings = {
+    'common.wy_cookie': 'MUSIC_U=test',
+    'common.kg_cookie': 'userid=7; token=test',
+  }
+  const calls = []
+  const q = harness()
+  const local = playlistStore(
+    q,
+    {
+      getUserPlaylists: async () => {
+        calls.push('tx-owned')
+        return [{ id: '10' }]
+      },
+      getFavPlaylists: async () => {
+        calls.push('tx-collected')
+        return { list: [{ id: '11', isCollected: true }] }
+      },
+      getFavSongs: async () => ({ list: [], hasMore: false }),
+      getAllFavAlbums: async () => [],
+    },
+    [],
+    {
+      settings,
+      wy: {
+        getUid: async () => '4',
+        getUserPlaylists: async () => {
+          calls.push('wy')
+          return [
+            { id: 18, userId: 4 },
+            { id: 19, userId: 5 },
+          ]
+        },
+      },
+      kg: {
+        getUserPlaylists: async () => {
+          calls.push('kg')
+          return {
+            success: true,
+            data: { createdList: [{ id: '20' }], collectedList: [{ id: '21', isCollected: true }] },
+          }
+        },
+      },
+    }
+  )
+  const dependencies = new Map()
+  let slot = ''
+  const { useOnDemandPlatformPlaylists: useLoad } = load('src/store/user/hook.ts', {
+    react: {
+      useEffect(run, deps) {
+        const old = dependencies.get(slot)
+        if (!old || deps.some((value, i) => value !== old[i])) {
+          dependencies.set(slot, deps)
+          run()
+        }
+      },
+    },
+    './state': { __esModule: true, default: local.state },
+    '@/core/platformPlaylistSession': local,
+    '@/core/platformPlaylists': local,
+    '@/store/setting/hook': { useSettingValue: (key) => settings[key] },
+    '@/utils/log': { log: { warn() {} } },
+  })
+  slot = 'mine'
+  useLoad('tx', false, true)
+  await tick()
+  assert.deepEqual(calls, [])
+  useLoad('tx', true, true)
+  await tick()
+  assert.deepEqual(calls, ['tx-owned', 'tx-collected'])
+  assert.equal(local.state.tx_subscribed_playlists.length, 2)
+  await q.run('hourly')
+  for (const config of local.config) config(['common.tx_cookie'])
+  useLoad('tx', true, true)
+  await tick()
+  assert.equal(calls.length, 2)
+  useLoad('kg', true)
+  await tick()
+  assert.deepEqual(calls, ['tx-owned', 'tx-collected', 'kg'])
+  assert.equal(local.state.kg_subscribed_playlists.length, 2)
+  slot = 'add'
+  useLoad('wy')
+  await tick()
+  assert.deepEqual(calls, ['tx-owned', 'tx-collected', 'kg', 'wy'])
+  assert.equal(local.state.wy_subscribed_playlists.length, 2)
+})
+
+test('refresh in progress is shared; an old completion cannot clear its post-write replacement', async () => {
+  const first = pause()
+  const second = pause()
+  let requests = 0
+  const q = harness()
+  const existing = { id: 'tx__12', isCollected: false }
+  const local = playlistStore(
+    q,
+    {
+      getUserPlaylists: () => (++requests === 1 ? first.promise : second.promise),
+      getFavPlaylists: async () => ({ list: [] }),
+      deletePlaylist: async () => ({ success: true }),
+    },
+    [existing]
+  )
+  const r1 = local.refreshPlatformPlaylists('tx')
+  assert.equal(local.refreshPlatformPlaylists('tx'), r1)
+  await tick()
+  await local.deletePlatformPlaylist(
+    local.capturePlaylistAccount('tx'),
+    { id: '12', dirid: 10 },
+    false
+  )
+  assert.equal(local.state.tx_subscribed_playlists.length, 0)
+  const r2 = local.refreshPlatformPlaylists('tx')
+  assert.notEqual(r2, r1)
+  await tick()
+  first.resolve([{ id: '12' }])
+  await r1
+  assert.equal(local.state.tx_subscribed_playlists.length, 0)
+  assert.equal(local.refreshPlatformPlaylists('tx'), r2)
+  second.resolve([{ id: '22' }])
+  await r2
+  assert.deepEqual(
+    Array.from(local.state.tx_subscribed_playlists, (p) => p.id),
+    ['tx__22']
+  )
+  assert.equal(requests, 2)
+})
+
+for (const collected of [false, true]) {
+  test(
+    'playlist ' +
+      (collected ? 'uncollect' : 'delete') +
+      ' only mutates the list after acknowledged success',
+    async () => {
+      const server = pause()
+      let reply = server.promise
+      const q = harness()
+      const entry = { id: 'tx__12', dirid: 10, isCollected: collected }
+      const local = playlistStore(
+        q,
+        {
+          deletePlaylist: () => reply,
+          favPlaylist: () => reply,
+        },
+        [entry]
+      )
+      const account = local.capturePlaylistAccount('tx')
+      const pending = local.deletePlatformPlaylist(account, entry, collected)
+      const failed = assert.rejects(pending, /rejected/)
+      assert.equal(local.state.tx_subscribed_playlists[0], entry)
+      server.reject(new Error('rejected'))
+      await failed
+      assert.equal(local.state.tx_subscribed_playlists[0], entry)
+      reply = Promise.resolve({ success: true })
+      assert.equal(await local.deletePlatformPlaylist(account, entry, collected), true)
+      assert.equal(local.state.tx_subscribed_playlists.length, 0)
+    }
+  )
+}
+
+test('creation invalidates the previous read and immediately loads both groups', async () => {
+  const old = pause()
+  let reads = 0
+  const q = harness()
+  const local = playlistStore(q, {
+    createPlaylist: async () => ({ success: true }),
+    getUserPlaylists: () => (++reads === 1 ? old.promise : Promise.resolve([{ id: '20' }])),
+    getFavPlaylists: async () => ({ list: [{ id: '22', isCollected: true }] }),
+  })
+  const obsolete = local.refreshPlatformPlaylists('tx')
+  await tick()
+  assert.equal(
+    await local.createPlatformPlaylist(local.capturePlaylistAccount('tx'), 'New', assert.fail),
+    true
+  )
+  await tick()
+  assert.deepEqual(
+    Array.from(local.state.tx_subscribed_playlists, (p) => p.id),
+    ['tx__20', 'tx__22']
+  )
+  old.resolve([{ id: '19' }])
+  await obsolete
+  assert.deepEqual(
+    Array.from(local.state.tx_subscribed_playlists, (p) => p.id),
+    ['tx__20', 'tx__22']
+  )
+  assert.equal(reads, 2)
+})
+
+test('switch and logout clear old lists; an A response cannot land after A→B→A', async () => {
+  const old = pause()
+  const q = harness()
+  let calls = 0
+  const local = playlistStore(
+    q,
+    {
+      getUserPlaylists: () => (++calls === 1 ? old.promise : Promise.resolve([{ id: '22' }])),
+      getFavPlaylists: async () => ({ list: [] }),
+    },
+    [{ id: 'tx__12' }]
+  )
+  const previous = local.refreshPlatformPlaylists('tx')
+  await tick()
+  for (const cookie of [payload('23456'), payload()]) {
+    q.replace(cookie)
+    for (const cfg of local.config) cfg(['common.tx_cookie'])
+    assert.equal(local.state.tx_subscribed_playlists.length, 0)
+  }
+  await local.refreshPlatformPlaylists('tx')
+  old.resolve([{ id: '12' }])
+  await previous
+  assert.deepEqual(
+    Array.from(local.state.tx_subscribed_playlists, (p) => p.id),
+    ['tx__22']
+  )
+  q.replace('')
+  for (const cfg of local.config) cfg(['common.tx_cookie'])
+  assert.equal(local.state.tx_subscribed_playlists.length, 0)
+  await local.refreshPlatformPlaylists('tx')
+  assert.equal(calls, 2)
+})
+
+test('NetEase renewal leaves the account version stable; a late renewal cannot restore a logged-out session', () => {
+  const settings = { 'common.wy_cookie': 'MUSIC_U=old' }
+  const local = playlistStore(harness(), {}, [], { settings })
+  const start = local.capturePlaylistAccount('wy')
+  const update = (cookie) => {
+    settings['common.wy_cookie'] = cookie
+    for (const cfg of local.config) cfg(['common.wy_cookie'])
+  }
+  assert.equal(
+    local.applyWyPlaylistSessionRotation(start, 'MUSIC_U=new', () => update('MUSIC_U=new')),
+    true
+  )
+  assert.equal(local.capturePlaylistAccount('wy').version, start.version)
+  update('')
+  assert.equal(
+    local.applyWyPlaylistSessionRotation(start, 'MUSIC_U=late', () => update('MUSIC_U=late')),
+    false
+  )
+  assert.equal(settings['common.wy_cookie'], '')
+})
+
+test('cold boot does not preload playlist groups or even the default likes playlist', () => {
+  const code = readFileSync('src/core/init/dataInit.ts', 'utf8')
+  assert.doesNotMatch(
+    code,
+    /refreshPlatform|refreshQQ|getUserPlaylists|getFavSongs|getLikedSongList/
+  )
+})
+
+test('an explicit like action can read existing likes without a cold-start list request', async () => {
+  let likes = 0
+  const local = playlistStore(harness(), {
+    getFavSongs: async () => {
+      likes++
+      return { list: [{ mid: 'liked' }], hasMore: false }
+    },
+    getAllFavAlbums: async () => [],
+  })
+  assert.equal(likes, 0)
+  const account = local.capturePlaylistAccount('tx')
+  assert.equal(await local.ensurePlatformLikes(account), true)
+  assert.equal(local.state.tx_liked_song_ids.has('liked'), true)
+  assert.equal(await local.ensurePlatformLikes(account), true)
+  assert.equal(likes, 1)
 })

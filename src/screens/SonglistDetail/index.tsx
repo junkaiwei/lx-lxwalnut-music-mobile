@@ -12,7 +12,12 @@ import type { ListInfoItem } from '@/store/songlist/state'
 import { ListInfoContext } from './state'
 import ActionBar from './ActionBar'
 import syncSourceList from '@/core/syncSourceList'
-import { refreshQQPlaylists } from '@/core/qqPlaylists'
+import {
+  commitPlaylistWrite,
+  refreshPlatformPlaylists,
+  removePlatformPlaylistFromStore,
+} from '@/core/platformPlaylists'
+import { capturePlaylistAccount, isCurrentPlaylistAccount } from '@/core/platformPlaylistSession'
 import listState from '@/store/list/state'
 import CollectChoiceSheet, { type CollectChoiceSheetType } from '@/components/CollectChoiceSheet'
 import { findCollectedList, handleCollect } from './listAction'
@@ -29,18 +34,18 @@ import useDetailPageBaseColor from '@/utils/hooks/useDetailPageBaseColor'
 
 import { setPlaylistTitle, requestFullscreenDetail, releaseFullscreenDetail } from '@/core/common'
 import commonState from '@/store/common/state'
-import { useIsWyPlaylistSubscribed, useWySubscribedPlaylists, useWyUid } from '@/store/user/hook'
+import {
+  useIsWyPlaylistSubscribed,
+  useTxSubscribedPlaylists,
+  useWySubscribedPlaylists,
+  useWyUid,
+} from '@/store/user/hook'
 import { useSettingValue } from '@/store/setting/hook'
 import wyApi from '@/utils/musicSdk/wy/user'
 import txUserApi from '@/utils/musicSdk/tx/user'
-import { captureQQSession, isCurrentQQAccount } from '@/utils/musicSdk/tx/qqSessionAccess'
 import kgUserApi from '@/utils/musicSdk/kg/user'
 import settingState from '@/store/setting/state'
-import {
-  addWySubscribedPlaylist,
-  removeWySubscribedPlaylist,
-  removeTxSubscribedPlaylist,
-} from '@/store/user/action'
+import { addWySubscribedPlaylist, addTxSubscribedPlaylist } from '@/store/user/action'
 import { COMPONENT_IDS } from '@/config/constant'
 import { type DetailInfo } from './state'
 import songlistState from '@/store/songlist/state'
@@ -101,14 +106,18 @@ const ListHeader = ({
   const statusBarHeight = useStatusbarHeight()
   const loggedInUserId = useWyUid()
   const wySubscribed = useIsWyPlaylistSubscribed(info.id)
-  /*
-    2026-11-05 user requirement: NetEase / QQ / KuGou may all collect a playlist to the platform.
-    NetEase has a subscription store, so it knows whether a playlist is already collected;
-    QQ / KuGou have none, so the outcome of this session's action is kept in local state.
-  */
-  const [txKgSubscribed, setTxKgSubscribed] = useState(false)
-  const isSubscribed = info.source === 'wy' ? wySubscribed : txKgSubscribed
+  const txPlaylists = useTxSubscribedPlaylists()
+  const [kgSubscribed, setKgSubscribed] = useState(false)
   const txCookie = useSettingValue('common.tx_cookie')
+  const txAccountVersion = capturePlaylistAccount('tx').version
+  const txPlaylistId = String(info.id).replace(/^tx__/, '')
+  const isSubscribed =
+    info.source === 'wy'
+      ? wySubscribed
+      : info.source === 'tx'
+        ? Boolean(txCookie) &&
+          txPlaylists.some((p) => p.isCollected && String(p.tid) === txPlaylistId)
+        : kgSubscribed
   const showBackButton = Boolean(onBack)
 
   const platformName = SOURCE_TAG_SOURCES.includes(info.source)
@@ -151,36 +160,10 @@ const ListHeader = ({
     [info.id, info.source]
   )
 
-  const syncTxPlaylists = useCallback(async (playlistId: number) => {
-    const playlists = await refreshQQPlaylists()
-    return playlists?.some((p) => p.isCollected && String(p.tid) === String(playlistId))
-  }, [])
-
-  /*
-    Show the real collected state when the playlist opens. It used to live only in this
-    session's local state, so "just collected it, reopen, it is gone" was the visible result.
-    Only applies to a home-recommend playlist (`showSubscribe`) on QQ.
-  */
   useEffect(() => {
     if (!showSubscribe || info.source !== 'tx') return
-    const numericId = Number(String(info.id).split('__').pop())
-    if (!Number.isFinite(numericId) || numericId <= 0) return
-    let cancelled = false
-    void syncTxPlaylists(numericId)
-      .then((collected) => {
-        if (cancelled || collected == null) return
-        console.log(
-          `[ACCOUNT] fav_state_hydrated platform=tx playlistId=${numericId} collected=${collected}`
-        )
-        setTxKgSubscribed(collected)
-      })
-      .catch((err: any) => {
-        console.warn(`[ACCOUNT] fav_state_failed platform=tx reason=${err?.message ?? err}`)
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [showSubscribe, info.source, info.id, syncTxPlaylists])
+    void refreshPlatformPlaylists('tx').catch(() => {})
+  }, [showSubscribe, info.source, info.id, txAccountVersion])
 
   const toggleSubscribe = useCallback(() => {
     const newSubState = !isSubscribed
@@ -192,42 +175,33 @@ const ListHeader = ({
         toast('这个歌单不支持收藏（缺少 QQ 歌单 id）')
         return
       }
-      console.log(
-        `[ACCOUNT] fav_request platform=tx playlistId=${numericId} isFav=${newSubState} cookie_len=${String(txCookie).length}`
-      )
-      const snapshot = captureQQSession()
+      const account = capturePlaylistAccount('tx')
       txUserApi
         .favPlaylist(numericId, newSubState)
-        .then(async (res: any) => {
-          if (!isCurrentQQAccount(snapshot)) return
-          console.log(
-            `[ACCOUNT] fav_ok platform=tx playlistId=${numericId} isFav=${newSubState} server=${JSON.stringify(res)}`
+        .then(() => {
+          if (
+            !commitPlaylistWrite(account, () => {
+              if (newSubState) {
+                addTxSubscribedPlaylist({
+                  id: 'tx__' + numericId,
+                  tid: numericId,
+                  dirid: 0,
+                  name: detailInfo.name,
+                  cover: detailInfo.imgUrl || '',
+                  songCount: Number(info.total) || 0,
+                  desc: detailInfo.desc,
+                  isFavorites: false,
+                  isCollected: true,
+                })
+              } else removePlatformPlaylistFromStore('tx', numericId, true)
+            })
           )
-          setTxKgSubscribed(newSubState)
-          if (!newSubState) {
-            removeTxSubscribedPlaylist(String(numericId), true)
-            toast('已取消收藏')
             return
-          }
-          // Check that QQ actually adds the playlist to the collected list.
-          try {
-            const found = await syncTxPlaylists(numericId)
-            if (found == null) return
-            if (!found) {
-              toast('接口返回成功，但 QQ 收藏列表里没找到这个歌单', 'long')
-            } else {
-              toast('已收藏到 QQ 音乐')
-            }
-          } catch (verifyErr: any) {
-            console.warn(
-              `[ACCOUNT] fav_verify_failed platform=tx reason=${verifyErr?.message ?? verifyErr}`
-            )
-            if (isCurrentQQAccount(snapshot)) toast('已收藏到 QQ 音乐')
-          }
+          toast(newSubState ? '已收藏到 QQ 音乐' : '已取消收藏')
         })
-        .catch((err: any) => {
-          console.warn(`[ACCOUNT] fav_failed platform=tx reason=${err?.message ?? err}`)
-          toast(`操作失败：${err?.message ?? err}`)
+        .catch((err: unknown) => {
+          if (isCurrentPlaylistAccount(account))
+            toast('操作失败：' + (err instanceof Error ? err.message : String(err)))
         })
       return
     }
@@ -284,7 +258,7 @@ const ListHeader = ({
           console.log(
             `[ACCOUNT] fav_ok platform=kg playlistId=${kgListId} isFav=${newSubState} authorId=${authorId}`
           )
-          setTxKgSubscribed(newSubState)
+          setKgSubscribed(newSubState)
           toast(newSubState ? '已收藏到酷狗音乐' : '已取消收藏')
         } catch (err: any) {
           console.warn(`[ACCOUNT] fav_failed platform=kg reason=${err?.message ?? err}`)
@@ -294,25 +268,31 @@ const ListHeader = ({
       return
     }
 
-    // ---- NetEase: subscribe to the account (existing logic, goes through the subscription store) ----
+    const account = capturePlaylistAccount('wy')
     wyApi
       .subPlaylist(String(info.id), newSubState)
       .then(() => {
-        toast(newSubState ? '收藏成功' : '取消收藏成功')
-        if (newSubState) {
-          addWySubscribedPlaylist({
-            id: info.id,
-            userId: detailInfo.userId as number,
-            name: detailInfo.name,
-            coverImgUrl: detailInfo.imgUrl || '',
-            trackCount: info.total || 0,
+        if (
+          !commitPlaylistWrite(account, () => {
+            if (newSubState) {
+              addWySubscribedPlaylist({
+                id: info.id,
+                userId: Number(detailInfo.userId),
+                name: detailInfo.name,
+                coverImgUrl: detailInfo.imgUrl || '',
+                trackCount: Number(info.total) || 0,
+              })
+            } else {
+              removePlatformPlaylistFromStore('wy', info.id, true)
+            }
           })
-        } else {
-          removeWySubscribedPlaylist(info.id)
-        }
+        )
+          return
+        toast(newSubState ? '收藏成功' : '取消收藏成功')
       })
-      .catch((err) => {
-        toast(`操作失败: ${err.message}`)
+      .catch((err: unknown) => {
+        if (isCurrentPlaylistAccount(account))
+          toast('操作失败：' + (err instanceof Error ? err.message : String(err)))
       })
   }, [isSubscribed, info, detailInfo])
 

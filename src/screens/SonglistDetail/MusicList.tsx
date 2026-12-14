@@ -15,7 +15,7 @@ import playerState from '@/store/player/state'
 import { LIST_IDS } from '@/config/constant'
 import listState from '@/store/list/state'
 import { getListMusics } from '@/core/list'
-import txUserApi from '@/utils/musicSdk/tx/user'
+import { useOnDemandPlatformPlaylists, useTxSubscribedPlaylists } from '@/store/user/hook'
 import { log } from '@/utils/log'
 import { logListHead } from '@/utils/debugLog'
 import { toast } from '@/utils/tools'
@@ -94,7 +94,11 @@ export default forwardRef<MusicListType, MusicListProps>(
       () => (loader ? loader.getAll() : getListDetailAll(info.source, info.id)),
       [loader, info.source, info.id]
     )
-    const [txIsUserCreated, setTxIsUserCreated] = useState(false)
+    useOnDemandPlatformPlaylists(info.source === 'tx' ? 'tx' : 'local')
+    const txPlaylists = useTxSubscribedPlaylists()
+    const txId = 'tx__' + info.id.replace(/^tx__/, '')
+    const txIsUserCreated =
+      info.source === 'tx' && txPlaylists.some((p) => p.id === txId && !p.isCollected)
     const [kgIsUserCreated, setKgIsUserCreated] = useState(false)
     const fullListRef = useRef<LX.Music.MusicInfoOnline[]>([])
 
@@ -158,26 +162,6 @@ export default forwardRef<MusicListType, MusicListProps>(
         })
         .catch(() => {})
     }, [searchText, isFuzzySearch, filterList, isFullLoaded, ensureFullList])
-
-    useEffect(() => {
-      if (info.source === 'tx') {
-        txUserApi
-          .getUserPlaylists()
-          .then((playlists) => {
-            const targetPlaylist = playlists.find((p: any) => String(p.id) === String(info.id))
-            if (targetPlaylist && !targetPlaylist.isCollected) {
-              setTxIsUserCreated(true)
-            } else {
-              setTxIsUserCreated(false)
-            }
-          })
-          .catch(() => {
-            setTxIsUserCreated(false)
-          })
-      } else {
-        setTxIsUserCreated(false)
-      }
-    }, [info.source, info.id])
 
     useEffect(() => {
       if (info.source === 'kg') {
