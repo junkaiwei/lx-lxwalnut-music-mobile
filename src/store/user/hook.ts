@@ -1,5 +1,29 @@
 import { useEffect, useState } from 'react'
 import state from './state'
+import { capturePlaylistAccount } from '@/core/platformPlaylistSession'
+import { refreshPlatformLibrary, refreshPlatformPlaylists } from '@/core/platformPlaylists'
+import { type PlaylistPlatform } from '@/core/platformPlaylistRequests'
+import { useSettingValue } from '@/store/setting/hook'
+import { log } from '@/utils/log'
+
+export const useOnDemandPlatformPlaylists = (
+  source: PlaylistPlatform | 'local',
+  active = true,
+  includeExtras = false
+) => {
+  useSettingValue('common.wy_cookie')
+  useSettingValue('common.tx_cookie')
+  useSettingValue('common.kg_cookie')
+  const version = source === 'local' ? -1 : capturePlaylistAccount(source).version
+  useEffect(() => {
+    if (!active || source === 'local') return
+    const load = includeExtras ? refreshPlatformLibrary : refreshPlatformPlaylists
+    void load(source).catch((error: unknown) => {
+      log.warn('LIBRARY playlist_refresh_failed platform=' + source + ' reason=' + String(error))
+    })
+  }, [source, version, active, includeExtras])
+  return version
+}
 
 type LikedPlatform = 'wy' | 'tx' | 'kg'
 

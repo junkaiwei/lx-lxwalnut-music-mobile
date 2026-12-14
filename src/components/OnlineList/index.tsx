@@ -1,3 +1,4 @@
+import { capturePlaylistAccount, isCurrentPlaylistAccount } from '@/core/platformPlaylistSession'
 import { useRef, useState, forwardRef, useImperativeHandle, useCallback, useEffect } from 'react'
 import { BackHandler, View } from 'react-native'
 import List, { type ListProps, type ListType, type Status, type RowInfoType } from './List'
@@ -309,18 +310,20 @@ export default forwardRef<OnlineListType, OnlineListProps>(
               toast('移除失败: ' + err.message)
             })
         } else if (listId.startsWith('tx__')) {
+          const account = capturePlaylistAccount('tx')
           const playlistId = listId.replace('tx__', '')
           const songMids = musicInfos.map((m) => m.meta.songId || m.id)
           txUserApi
             .removeSongFromPlaylist(playlistId, songMids)
             .then(() => {
+              if (!isCurrentPlaylistAccount(account)) return
               toast(t('list_edit_action_tip_remove_success'))
               clearListDetailCache('tx', playlistId)
               global.app_event.playlist_updated({ source: 'tx', listId: playlistId })
               hancelExitSelect()
             })
             .catch((err) => {
-              toast('移除失败: ' + err.message)
+              if (isCurrentPlaylistAccount(account)) toast('移除失败: ' + err.message)
             })
         } else if (listId.startsWith('kg__')) {
           if (!kgCookie) {

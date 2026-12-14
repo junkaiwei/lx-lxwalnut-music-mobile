@@ -1,3 +1,4 @@
+import { capturePlaylistAccount, isCurrentPlaylistAccount } from '@/core/platformPlaylistSession'
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import Dialog, { type DialogType } from '@/components/common/Dialog'
 import { toast } from '@/utils/tools'
@@ -162,6 +163,7 @@ export default forwardRef<MusicAddModalType, MusicAddModalProps>(({ onAdded }, r
     }
 
     if (playlistType === 'tx') {
+      const account = capturePlaylistAccount('tx')
       if (!musicInfo) {
         log.error('LIBRARY song_add_failed platform=tx stage=validate reason=invalid_param')
         return
@@ -200,6 +202,7 @@ export default forwardRef<MusicAddModalType, MusicAddModalProps>(({ onAdded }, r
         txApi
           .addSongToPlaylist(toListId, [String(songMid)])
           .then(() => {
+            if (!isCurrentPlaylistAccount(account)) return
             if (listInfo.dirid === 201) {
               const txSongId = (musicInfo.meta as any).id
               const isNumericId = txSongId && /^\d+$/.test(String(txSongId))
@@ -211,12 +214,14 @@ export default forwardRef<MusicAddModalType, MusicAddModalProps>(({ onAdded }, r
             return txApi.removeSongFromPlaylist(sourcePlaylistId, [String(songMid)])
           })
           .then(() => {
+            if (!isCurrentPlaylistAccount(account)) return
             onAdded?.()
             toast(t('list_edit_action_tip_move_success'))
             clearListDetailCache('tx', sourcePlaylistId)
             global.app_event.playlist_updated({ source: 'tx', listId: sourcePlaylistId })
           })
           .catch((err) => {
+            if (!isCurrentPlaylistAccount(account)) return
             log.error(
               `LIBRARY song_move_failed platform=tx listId=${toListId} songId=${songMid} reason=${err?.message ?? 'unknown'}`
             )
@@ -226,17 +231,20 @@ export default forwardRef<MusicAddModalType, MusicAddModalProps>(({ onAdded }, r
         txApi
           .addSongToPlaylist(toListId, [String(songMid)])
           .then(() => {
+            if (!isCurrentPlaylistAccount(account)) return
             if (listInfo.dirid === 201) {
               const txSongId = (musicInfo.meta as any).id
               const isNumericId = txSongId && /^\d+$/.test(String(txSongId))
               const likeKey = isNumericId ? String(txSongId) : songMid
               addTxLikedSong(likeKey)
             }
+            clearListDetailCache('tx', toListId)
             onAdded?.()
             toast(t('list_edit_action_tip_add_success'))
             global.app_event.playlist_updated({ source: 'tx', listId: toListId })
           })
           .catch((err) => {
+            if (!isCurrentPlaylistAccount(account)) return
             log.error(
               `LIBRARY song_add_failed platform=tx listId=${toListId} songId=${songMid} reason=${err?.message ?? 'unknown'}`
             )

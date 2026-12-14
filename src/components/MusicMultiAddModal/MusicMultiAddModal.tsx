@@ -1,3 +1,4 @@
+import { capturePlaylistAccount, isCurrentPlaylistAccount } from '@/core/platformPlaylistSession'
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import Dialog, { type DialogType } from '@/components/common/Dialog'
 import { toast } from '@/utils/tools'
@@ -134,6 +135,7 @@ export default forwardRef<MusicMultiAddModalType, MusicMultiAddModalProps>(({ on
     }
 
     if (playlistType === 'tx') {
+      const account = capturePlaylistAccount('tx')
       if (!selectedList.length) {
         log.error('LIBRARY song_add_failed platform=tx stage=validate reason=invalid_param')
         return
@@ -193,6 +195,7 @@ export default forwardRef<MusicMultiAddModalType, MusicMultiAddModalProps>(({ on
       txApi
         .addSongToPlaylist(toListId, songMids, 0, songMeta)
         .then((res: any) => {
+          if (!isCurrentPlaylistAccount(account)) return
           console.log(
             `[TX_BATCH_ADD] event=api_resolved | submitted=${res?.resolvedCount ?? '?'} failed=${res?.failedCount ?? '?'} fixed=${res?.fixedSongs?.length ?? 0}`
           )
@@ -233,9 +236,10 @@ export default forwardRef<MusicMultiAddModalType, MusicMultiAddModalProps>(({ on
           )
         })
         .then(() => {
-          onAdded?.()
+          if (isCurrentPlaylistAccount(account)) onAdded?.()
         })
         .catch((err) => {
+          if (!isCurrentPlaylistAccount(account)) return
           log.error(
             `LIBRARY song_add_failed platform=tx listId=${toListId} count=${songMids.length} reason=${err?.message ?? 'unknown'}`
           )

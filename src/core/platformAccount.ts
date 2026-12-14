@@ -1,3 +1,4 @@
+import { capturePlaylistAccount, isCurrentPlaylistAccount } from '@/core/platformPlaylistSession'
 import AsyncStorage from '@react-native-async-storage/async-storage'
 import { useEffect, useState } from 'react'
 import { AppState } from 'react-native'
@@ -109,18 +110,18 @@ const getPlatformAccountView = (
   if (!normalized) return { status: 'loggedOut', profile: null }
   const record = records[platform]
   if (!record || record.cookieHash !== toMD5(normalized)) {
-    return { status: 'unchecked', profile: platform === 'tx' ? null : (record?.profile ?? null) }
+    return { status: 'unchecked', profile: null }
   }
   return { status: record.status, profile: record.profile }
 }
 
-export const checkPlatformAccount = async (platform: PlatformAccountId) => {
+const checkLegacyPlatformAccount = async (
+  platform: Exclude<PlatformAccountId, 'tx'>,
+  account: ReturnType<typeof capturePlaylistAccount>,
+  cookie: string
+) => {
   await loadRecords()
-  if (platform === 'tx') {
-    await qqAccount.run('verify')
-    return
-  }
-  const cookie = getCookie(platform)
+  if (!isCurrentPlaylistAccount(account) || getCookie(platform) !== cookie) return
   if (!cookie) {
     checkSeq.set(platform, (checkSeq.get(platform) ?? 0) + 1)
     delete records[platform]
@@ -150,7 +151,11 @@ export const checkPlatformAccount = async (platform: PlatformAccountId) => {
 
   try {
     const profile = await fetchAccount(platform, cookie)
-    if (checkSeq.get(platform) !== seq) {
+    if (
+      checkSeq.get(platform) !== seq ||
+      !isCurrentPlaylistAccount(account) ||
+      getCookie(platform) !== cookie
+    ) {
       console.log(`[ACCOUNT] check_discarded platform=${platform} seq=${seq} reason=stale_result`)
       return
     }
@@ -170,7 +175,11 @@ export const checkPlatformAccount = async (platform: PlatformAccountId) => {
       },
     }
   } catch (error) {
-    if (checkSeq.get(platform) !== seq) {
+    if (
+      checkSeq.get(platform) !== seq ||
+      !isCurrentPlaylistAccount(account) ||
+      getCookie(platform) !== cookie
+    ) {
       console.log(`[ACCOUNT] check_discarded platform=${platform} seq=${seq} reason=stale_error`)
       return
     }
@@ -188,6 +197,31 @@ export const checkPlatformAccount = async (platform: PlatformAccountId) => {
   }
   await saveRecords()
   emitUpdate()
+}
+
+const checking = new Map<
+  PlatformAccountId,
+  {
+    version: number
+    cookie: string
+    task: Promise<void>
+  }
+>()
+
+export const checkPlatformAccount = (platform: PlatformAccountId): Promise<void> => {
+  if (platform === 'tx')
+    return loadRecords()
+      .then(() => qqAccount.run('verify'))
+      .then(() => {})
+  const account = capturePlaylistAccount(platform)
+  const cookie = getCookie(platform)
+  const current = checking.get(platform)
+  if (current?.version === account.version && current.cookie === cookie) return current.task
+  const task = checkLegacyPlatformAccount(platform, account, cookie).finally(() => {
+    if (checking.get(platform)?.task === task) checking.delete(platform)
+  })
+  checking.set(platform, { version: account.version, cookie, task })
+  return task
 }
 
 let writingQQCookie = false
