@@ -2,7 +2,7 @@ import playerState from '@/store/player/state'
 import { prefetch } from '@/components/common/ImageBackground'
 import { setBgPic } from '@/core/common'
 import { setSystemBarsVisibility } from '@/utils/nativeModules/utils'
-import { observePlatformPlaylistAccounts } from '@/core/platformPlaylists'
+import { initPlatformUserData } from '@/core/platformPlaylists'
 import listState from '@/store/list/state'
 import syncSourceList, { getSourceListIdentity } from '@/core/syncSourceList'
 import { log } from '@/utils/log'
@@ -71,8 +71,17 @@ export default async (setting: LX.AppSetting) => {
   handlePicUpdate()
   global.state_event.on('playerMusicInfoChanged', handlePicUpdate)
   global.state_event.on('configUpdated', handleConfigUpdate)
-  observePlatformPlaylistAccounts()
+  initPlatformUserData()
   global.state_event.on('configUpdated', handleSystemBarsUpdate)
+  global.state_event.on(
+    'configUpdated',
+    (keys: Array<keyof LX.AppSetting>, settings: Partial<LX.AppSetting>) => {
+      if (keys.includes('common.kg_cookie'))
+        void musicRecognition
+          .setRecognitionCookie('kg', settings['common.kg_cookie'] || '')
+          .catch(() => {})
+    }
+  )
 
   const refreshingPlaylists = new Set<string>()
   const handlePlaylistUpdated = ({ source, listId }: { source: string; listId: string }) => {

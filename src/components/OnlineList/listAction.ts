@@ -1,5 +1,13 @@
-import { ensurePlatformLikes } from '@/core/platformPlaylists'
-import { capturePlaylistAccount, isCurrentPlaylistAccount } from '@/core/platformPlaylistSession'
+import {
+  arePlatformLikesReady,
+  commitPlatformWrite,
+  ensurePlatformLikes,
+} from '@/core/platformPlaylists'
+import {
+  capturePlaylistAccount,
+  isCurrentPlaylistAccount,
+  type PlaylistAccount,
+} from '@/core/platformPlaylistSession'
 import { LIST_IDS } from '@/config/constant'
 import { addListMusics } from '@/core/list'
 import { playList, playNext } from '@/core/player/player'
@@ -391,6 +399,15 @@ export const handleShowArtistDetail = async (
   }
 }
 
+const canToggleLike = (account: PlaylistAccount) => {
+  if (arePlatformLikesReady(account)) return true
+  toast('喜欢列表还没加载完成，请稍后重试')
+  void ensurePlatformLikes(account).catch(() => {
+    if (isCurrentPlaylistAccount(account)) toast('喜欢列表加载失败，请稍后重试')
+  })
+  return false
+}
+
 export const handleLikeMusic = async (musicInfo: LX.Music.MusicInfoOnline) => {
   const cookie = settingState.setting['common.wy_cookie']
   if (!cookie) {
@@ -405,17 +422,16 @@ export const handleLikeMusic = async (musicInfo: LX.Music.MusicInfoOnline) => {
   const songId = musicInfo.meta.songId
   const account = capturePlaylistAccount('wy')
   try {
-    if (!(await ensurePlatformLikes(account))) return
+    if (!canToggleLike(account)) return
     const like = !userState.wy_liked_song_ids.has(String(songId))
-    await wyApi.likeSong(songId, like)
-    if (!isCurrentPlaylistAccount(account)) return
-    if (like) {
-      toast(global.i18n.t('like_success'))
-      addWyLikedSong(songId)
-    } else {
-      toast(global.i18n.t('unlike_success'))
-      removeWyLikedSong(songId)
-    }
+    await wyApi.likeSong(songId, like, account)
+    if (
+      commitPlatformWrite(account, 'likes', () => {
+        if (like) addWyLikedSong(songId)
+        else removeWyLikedSong(songId)
+      })
+    )
+      toast(global.i18n.t(like ? 'like_success' : 'unlike_success'))
   } catch (error: any) {
     if (isCurrentPlaylistAccount(account))
       toast(global.i18n.t('op_failed_with_message', { message: error.message }))
@@ -439,7 +455,7 @@ export const handleTxLikeMusic = async (musicInfo: LX.Music.MusicInfoOnline) => 
     typeof rawSongMid === 'string' && rawSongMid.startsWith('tx_')
       ? rawSongMid.slice(3)
       : rawSongMid
-  const songId = (musicInfo.meta as any).id
+  const songId = (musicInfo.meta as any).id ?? musicInfo.meta.songId
 
   const isNumericId = songId && /^\d+$/.test(String(songId))
 
@@ -449,17 +465,16 @@ export const handleTxLikeMusic = async (musicInfo: LX.Music.MusicInfoOnline) => 
 
   const account = capturePlaylistAccount('tx')
   try {
-    if (!(await ensurePlatformLikes(account))) return
+    if (!canToggleLike(account)) return
     const like = !userState.tx_liked_song_ids.has(likeKey)
     await txApi.likeSong(songIdentifier, like)
-    if (!isCurrentPlaylistAccount(account)) return
-    if (like) {
-      toast(global.i18n.t('like_success'))
-      addTxLikedSong(likeKey)
-    } else {
-      toast(global.i18n.t('unlike_success'))
-      removeTxLikedSong(likeKey)
-    }
+    if (
+      commitPlatformWrite(account, 'likes', () => {
+        if (like) addTxLikedSong(likeKey)
+        else removeTxLikedSong(likeKey)
+      })
+    )
+      toast(global.i18n.t(like ? 'like_success' : 'unlike_success'))
   } catch (error: any) {
     if (isCurrentPlaylistAccount(account))
       toast(global.i18n.t('op_failed_with_message', { message: error.message }))
@@ -483,7 +498,7 @@ export const handleKgLikeMusic = async (musicInfo: LX.Music.MusicInfoOnline) => 
   const likeKey = songHash || String(songId)
   const account = capturePlaylistAccount('kg')
   try {
-    if (!(await ensurePlatformLikes(account))) return
+    if (!canToggleLike(account)) return
     const like = !userState.kg_liked_song_ids.has(likeKey)
     const favoritesPlaylist = userState.kg_subscribed_playlists.find((p) => p.isFavorites)
     if (!favoritesPlaylist?.listid) {
@@ -502,8 +517,8 @@ export const handleKgLikeMusic = async (musicInfo: LX.Music.MusicInfoOnline) => 
       const result = await addSongToPlaylist(cookie, favoritesPlaylist.listid, songInfo)
       if (!isCurrentPlaylistAccount(account)) return
       if (result.success) {
-        toast(global.i18n.t('like_success'))
-        addKgLikedSong(likeKey)
+        if (commitPlatformWrite(account, 'likes', () => addKgLikedSong(likeKey)))
+          toast(global.i18n.t('like_success'))
       } else {
         toast(global.i18n.t('op_failed_with_message', { message: result.message }))
       }
@@ -543,8 +558,8 @@ export const handleKgLikeMusic = async (musicInfo: LX.Music.MusicInfoOnline) => 
         ])
         if (!isCurrentPlaylistAccount(account)) return
         if (removeResult.success) {
-          toast(global.i18n.t('unlike_success'))
-          removeKgLikedSong(likeKey)
+          if (commitPlatformWrite(account, 'likes', () => removeKgLikedSong(likeKey)))
+            toast(global.i18n.t('unlike_success'))
         } else {
           toast(global.i18n.t('op_failed_with_message', { message: removeResult.message }))
         }

@@ -1,10 +1,19 @@
 export type PlaylistPlatform = 'wy' | 'tx' | 'kg'
 
-export const createPlaylistRequests = () => {
-  const active = new Map<PlaylistPlatform, { version: number; task?: Promise<void> }>()
+export type PlaylistRead = 'playlists' | 'likes' | 'albums' | 'artists' | 'identity'
 
-  const invalidate = (source: PlaylistPlatform, version: number) => {
-    if (active.get(source)?.version === version) active.delete(source)
+export const createPlaylistRequests = () => {
+  const active = new Map<string, { version: number; task?: Promise<void> }>()
+
+  const invalidate = (source: PlaylistPlatform, version: number, read?: PlaylistRead) => {
+    if (read) {
+      const key = source + ':' + read
+      if (active.get(key)?.version === version) active.delete(key)
+      return
+    }
+    for (const [key, request] of active) {
+      if (key.startsWith(source + ':') && request.version === version) active.delete(key)
+    }
   }
 
   const refresh = <T>(
@@ -12,13 +21,15 @@ export const createPlaylistRequests = () => {
     version: number,
     isCurrent: () => boolean,
     load: (isFresh: () => boolean) => Promise<T>,
-    commit: (data: T) => void
+    commit: (data: T) => void,
+    read: PlaylistRead = 'playlists'
   ): Promise<void> => {
     if (!isCurrent()) return Promise.resolve()
-    const existing = active.get(source)
+    const key = source + ':' + read
+    const existing = active.get(key)
     if (existing?.version === version && existing.task) return existing.task
     const request: { version: number; task?: Promise<void> } = { version }
-    const isFresh = () => active.get(source) === request && isCurrent()
+    const isFresh = () => active.get(key) === request && isCurrent()
     const task = Promise.resolve()
       .then(async () => {
         if (!isFresh()) return
@@ -29,10 +40,10 @@ export const createPlaylistRequests = () => {
         if (isFresh()) throw error
       })
       .finally(() => {
-        if (active.get(source) === request) active.delete(source)
+        if (active.get(key) === request) active.delete(key)
       })
     request.task = task
-    active.set(source, request)
+    active.set(key, request)
     return task
   }
   return { refresh, invalidate }

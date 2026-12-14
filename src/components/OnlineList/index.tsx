@@ -1,3 +1,5 @@
+import { commitPlatformTracksWrite } from '@/core/platformPlaylists'
+import userState from '@/store/user/state'
 import { capturePlaylistAccount, isCurrentPlaylistAccount } from '@/core/platformPlaylistSession'
 import { useRef, useState, forwardRef, useImperativeHandle, useCallback, useEffect } from 'react'
 import { BackHandler, View } from 'react-native'
@@ -39,7 +41,12 @@ import {
 } from '@/utils/musicSdk/kg/utils/api'
 import { openMvFromMusicInfo } from '@/core/mv'
 import { useI18n } from '@/lang'
-import { removeWyLikedSong, updateWySubscribedPlaylistTrackCount } from '@/store/user/action.ts'
+import {
+  removeKgLikedSong,
+  removeTxLikedSong,
+  removeWyLikedSong,
+  updateWySubscribedPlaylistTrackCount,
+} from '@/store/user/action.ts'
 import { clearListDetailCache } from '@/core/songlist.ts'
 import commonState from '@/store/common/state'
 import songlistState from '@/store/songlist/state'
@@ -291,23 +298,28 @@ export default forwardRef<OnlineListType, OnlineListProps>(
         }
 
         if (listId.startsWith('wy__')) {
+          const account = capturePlaylistAccount('wy')
           const playlistId = listId.replace('wy__', '')
           const sourcePlaylist = subscribedPlaylists.find((p) => String(p.id) === playlistId)
           const songIds = musicInfos.map((m) => m.meta.songId)
           wyApi
-            .manipulatePlaylistTracks('del', playlistId, songIds)
+            .manipulatePlaylistTracks('del', playlistId, songIds, account)
             .then(() => {
-              if (sourcePlaylist?.name === sourcePlaylist?.creator?.nickname + '喜欢的音乐') {
-                songIds.forEach(removeWyLikedSong)
-              }
+              const likes = !!sourcePlaylist?.name.endsWith('喜欢的音乐')
+              if (
+                !commitPlatformTracksWrite(account, likes, () => {
+                  if (likes) songIds.forEach(removeWyLikedSong)
+                  updateWySubscribedPlaylistTrackCount(playlistId, -songIds.length)
+                })
+              )
+                return
               toast(t('list_edit_action_tip_remove_success'))
-              updateWySubscribedPlaylistTrackCount(playlistId, -songIds.length)
               clearListDetailCache('wy', playlistId)
               global.app_event.playlist_updated({ source: 'wy', listId: playlistId })
               hancelExitSelect()
             })
             .catch((err) => {
-              toast('移除失败: ' + err.message)
+              if (isCurrentPlaylistAccount(account)) toast('移除失败: ' + err.message)
             })
         } else if (listId.startsWith('tx__')) {
           const account = capturePlaylistAccount('tx')
@@ -316,7 +328,15 @@ export default forwardRef<OnlineListType, OnlineListProps>(
           txUserApi
             .removeSongFromPlaylist(playlistId, songMids)
             .then(() => {
-              if (!isCurrentPlaylistAccount(account)) return
+              const likes = userState.tx_subscribed_playlists.some(
+                (p) => p.dirid === 201 && String(p.tid) === playlistId
+              )
+              if (
+                !commitPlatformTracksWrite(account, likes, () => {
+                  if (likes) songMids.forEach(removeTxLikedSong)
+                })
+              )
+                return
               toast(t('list_edit_action_tip_remove_success'))
               clearListDetailCache('tx', playlistId)
               global.app_event.playlist_updated({ source: 'tx', listId: playlistId })
@@ -326,6 +346,7 @@ export default forwardRef<OnlineListType, OnlineListProps>(
               if (isCurrentPlaylistAccount(account)) toast('移除失败: ' + err.message)
             })
         } else if (listId.startsWith('kg__')) {
+          const account = capturePlaylistAccount('kg')
           if (!kgCookie) {
             toast('请先登录酷狗音乐')
             return
@@ -341,6 +362,7 @@ export default forwardRef<OnlineListType, OnlineListProps>(
           }
           getKgPlaylistSongs(kgCookie, playlistId, 1, 500)
             .then((songsResult) => {
+              if (!isCurrentPlaylistAccount(account)) return
               if (!songsResult.success || !songsResult.data?.list) {
                 toast('获取歌单歌曲失败')
                 return
@@ -368,8 +390,22 @@ export default forwardRef<OnlineListType, OnlineListProps>(
               return removeKgSongsFromPlaylist(kgCookie, numericListId, fileids)
             })
             .then((result) => {
-              if (!result) return
+              if (!result || !isCurrentPlaylistAccount(account)) return
               if (result.success) {
+                const likes = userState.kg_subscribed_playlists.some(
+                  (p) => p.isFavorites && Number(p.listid) === numericListId
+                )
+                if (
+                  !commitPlatformTracksWrite(account, likes, () => {
+                    if (likes)
+                      musicInfos.forEach((m) =>
+                        removeKgLikedSong(
+                          (m.meta as LX.Music.MusicInfoMeta_kg).hash || m.meta.songId
+                        )
+                      )
+                  })
+                )
+                  return
                 toast(t('list_edit_action_tip_remove_success'))
                 clearListDetailCache('kg', playlistId)
                 global.app_event.playlist_updated({ source: 'kg', listId: playlistId })
@@ -379,7 +415,7 @@ export default forwardRef<OnlineListType, OnlineListProps>(
               }
             })
             .catch((err) => {
-              toast('移除失败: ' + err.message)
+              if (isCurrentPlaylistAccount(account)) toast('移除失败: ' + err.message)
             })
         } else if (listId === LIST_IDS.TEMP) {
           const ids = musicInfos.map((m) => m.id)

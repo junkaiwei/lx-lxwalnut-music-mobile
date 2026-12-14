@@ -65,7 +65,11 @@ export const updateScrobblePlayTime = (currentTime: number) => {
       console.log(
         `Scrobbling song realtime: ${scrobbleInfo.songId}, Source ID: '${scrobbleInfo.sourceId}', Time: ${playedTime}s`
       )
-      void wyApi.scrobble(scrobbleInfo.songId, scrobbleInfo.sourceId, playedTime)
+      void wyApi
+        .scrobble(scrobbleInfo.songId, scrobbleInfo.sourceId, playedTime)
+        .catch((error: unknown) => {
+          console.warn('[WY] 播放记录上报失败', error instanceof Error ? error.message : '')
+        })
     }
   }
 }
