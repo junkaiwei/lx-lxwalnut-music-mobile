@@ -74,16 +74,14 @@ const harness = ({ original = payload(), verify = async () => ({ name: 'test' })
   }
 }
 
-test('QQ track parser keeps numeric ID, MID and type separate across old and new shapes', () => {
-  const { resolveQQTrack, getQQLikedSongKey, toPlaylistWriteType } = qqTrackIdentity
+test('QQ track parser keeps numeric ID and MID separate across old and new shapes', () => {
+  const { resolveQQTrack, getQQLikedSongKey } = qqTrackIdentity
   assert.deepEqual(resolveQQTrack({ source: 'tx', songId: '00042', songmid: 'track42', songtype: '1' }),
-    { songId: '42', songMid: 'track42', readType: 1 })
+    { songId: '42', songMid: 'track42' })
   assert.deepEqual(resolveQQTrack({ source: 'tx', id: 'tx_ABC', meta: { id: '00042', songId: 'ABC', songType: 111 } }),
-    { songId: '42', songMid: 'ABC', readType: 111 })
+    { songId: '42', songMid: 'ABC' })
   assert.equal(getQQLikedSongKey({ source: 'tx', id: 'tx_ABC', meta: { id: Number.MAX_SAFE_INTEGER + 1, songId: 'ABC' } }), '')
   assert.equal(getQQLikedSongKey({ source: 'tx', songId: '90071992547409931234' }), '90071992547409931234')
-  const sample = [0, 1, 2, 3, 4, 5, 6, 110, 111, 112, 113, 114, '1', undefined, 'foo', -1]
-  assert.deepEqual(sample.map(toPlaylistWriteType), [0, 0, 1, 1, 1, 5, 1, 1, 111, 112, 113, 1, 0, undefined, undefined, undefined])
 })
 
 test('MID-only QQ records become observable under the numeric likes key after exact resolution', () => {
@@ -337,6 +335,8 @@ const load = (path, mocks, globals = {}, extra = '') => {
   const exports = {}
   if (path === 'src/utils/musicSdk/tx/user.ts' && !Object.hasOwn(mocks, '@/store/user/state'))
     mocks = { '@/store/user/state': load('src/store/user/state.ts', {}), ...mocks }
+  if ((path === 'src/utils/musicSdk/tx/user.ts' || path === 'src/utils/musicSdk/tx/songList.js') && !Object.hasOwn(mocks, './qqDiss'))
+    mocks = { './qqDiss': load('src/utils/musicSdk/tx/qqDiss.ts', {}), ...mocks }
   runInNewContext(
     module.outputText,
     {
@@ -1419,7 +1419,7 @@ test('QQ add uses the upstream exact title/artist fallback after retrying the MI
     writes.push(JSON.parse(JSON.stringify(body)))
     return writeReply(0, 'AddSonglist').body
   }
-  const result = await user.addSongToPlaylist('12', ['missing-mid'], 0, {
+  const result = await user.addSongToPlaylist('12', ['missing-mid'], {
     'missing-mid': { name: 'same title', singer: 'same artist' },
   })
   assert.deepEqual(lookups, ['missing-mid', 'missing-mid'])
@@ -2089,14 +2089,18 @@ test('NetEase reads still retry and the credential cannot change their target ac
   assert.deepEqual(received, ['MUSIC_U=account-a', 'MUSIC_U=account-a'])
 })
 
-const likeActionHarness = async () => {
-  const settings = { 'common.wy_cookie': 'MUSIC_U=account-a' }
+const likeActionHarness = async (kg) => {
+  const settings = {
+    'common.wy_cookie': 'MUSIC_U=account-a',
+    ...(kg && { 'common.kg_cookie': 'userid=7; token=test' }),
+  }
   let snapshot = pause()
   let readCount = 0
   const log = { error() {}, warn() {} }
   const q = harness()
   const local = playlistStore(q, {}, [], {
     settings,
+    kg,
     wy: {
       getLikedSongList: () => {
         readCount++
@@ -2127,7 +2131,7 @@ const likeActionHarness = async () => {
       '@/navigation': {},
       '@/utils/musicSdk/tx/user': {},
       '@/utils/musicSdk/tx/qqTrackIdentity': qqTrackIdentity,
-      '@/utils/musicSdk/kg/utils/api': {},
+      '@/utils/musicSdk/kg/utils/api': kg ?? {},
       '@/core/platformPlaylistSession': local,
       '@/store/setting/state': { __esModule: true, default: { setting: settings } },
       '@/store/user/state': { __esModule: true, default: local.state },
@@ -2144,7 +2148,7 @@ const likeActionHarness = async () => {
       '@/utils/tools': { toast() {} },
       '@/utils/log': { log },
     },
-    { global: { i18n: { t: (key) => key } } }
+    { global: { i18n: { t: (key) => key }, lx: { isEnableLog: false } } }
   )
   return {
     ...local,
@@ -2400,5 +2404,194 @@ test('actual QQ creation, deletion and collection SDK + business commits preserv
     await Promise.all(refreshing)
     assert.deepEqual(Array.from(local.state.tx_subscribed_albums, (p) => p.id), ['album-after-write'])
     assert.deepEqual(Array.from(local.state.tx_liked_song_ids), ['like-after-write'])
+  }
+})
+
+const qqSongs = (start, count) => Array.from({ length: count }, (_, i) => ({
+  id: start + i,
+  mid: 'track' + (start + i),
+  album: { name: '', mid: '' },
+  title: 'Track',
+}))
+
+const likesSdk = (q, pageFor) => {
+  const offsets = []
+  const log = { warn() {}, error() {} }
+  const { default: sdk } = load('src/utils/musicSdk/tx/user.ts', {
+    '../../request': {
+      httpFetch: (_, { body }) => {
+        assert.equal(body.req_0.method, 'CgiGetDiss')
+        assert.equal(body.req_0.param.dirid, 201)
+        const { song_begin: begin, song_num: count } = body.req_0.param
+        offsets.push(begin)
+        assert.equal(count, 100)
+        return {
+          promise: Promise.resolve({
+            statusCode: 200,
+            body: { code: 0, req_0: { code: 0, data: pageFor(begin) } },
+          }),
+        }
+      },
+    },
+    './utils/crypto': { zzcSign: async () => 'fake-sign' },
+    '@/utils/log': { log, txLog: log },
+    '@/utils/accountInfo': {},
+    './login': { parseQQCookieCredential },
+    './qqCookie': txCookieModule,
+    './qqTrackIdentity': qqTrackIdentity,
+    './qqSessionAccess': businessAccess(q),
+    './qqAuthRequest': {},
+    './musicSearch': {},
+  }, { setTimeout })
+  return { sdk, offsets }
+}
+
+test('QQ CgiGetDiss handles 100+50 tracks with top-level counts for both favorites and regular details', async () => {
+  const pageFor = (begin) => begin === 0
+    ? { songlist: qqSongs(1, 100), total_song_num: 150, hasmore: 1, dirinfo: { dirid: 201 } }
+    : { songlist: qqSongs(101, 50), hasmore: 0 }
+  const q = harness()
+  const liked = likesSdk(q, pageFor)
+  const local = playlistStore(q, { getFavSongs: (...args) => liked.sdk.getFavSongs(...args) })
+  await local.refreshPlatformFavoriteSongs(local.capturePlaylistAccount('tx'))
+  assert.deepEqual(liked.offsets, [0, 100])
+  assert.equal(local.state.tx_liked_song_ids.size, 150)
+  assert.ok(local.state.tx_liked_song_ids.has('150'))
+  const offsets = []
+  const detail = loadQQPlaylistDetail('signed', pageFor(0), 0, (begin) => {
+    offsets.push(begin)
+    return pageFor(begin)
+  })
+  const playlist = await detail.sdk.getListDetail('12345', 1)
+  assert.deepEqual(offsets, [0, 100])
+  assert.equal(playlist.list.length, 150)
+  assert.equal(playlist.total, 150)
+})
+
+test('QQ likes preserve prior state if paging is incomplete and use the actual offset for a short page', async () => {
+  for (const mode of ['short page', 'early empty', 'repeated', 'changed total']) {
+    const q = harness()
+    const { sdk, offsets } = likesSdk(q, (begin) => {
+      if (begin === 0) return { songlist: qqSongs(1, 80), songnum: '120', hasmore: '1' }
+      if (mode === 'early empty') return { songlist: [], hasmore: 0 }
+      if (mode === 'repeated') return { songlist: qqSongs(1, 40), hasmore: 0 }
+      if (mode === 'changed total') return { songlist: qqSongs(81, 40), total_song_num: 125 }
+      return { songlist: qqSongs(81, 40) }
+    })
+    const local = playlistStore(q, { getFavSongs: (...args) => sdk.getFavSongs(...args) })
+    local.state.tx_liked_song_ids.add('previous')
+    const attempt = local.refreshPlatformFavoriteSongs(local.capturePlaylistAccount('tx'))
+    if (mode === 'short page') {
+      await attempt
+      assert.equal(local.state.tx_liked_song_ids.size, 120)
+      assert.ok(local.state.tx_liked_song_ids.has('120'))
+    } else {
+      await assert.rejects(attempt, /获取喜欢歌曲失败/)
+      assert.deepEqual(Array.from(local.state.tx_liked_song_ids), ['previous'])
+    }
+    assert.deepEqual(offsets, [0, 80])
+  }
+})
+
+test('a partial QQ/KG likes write preserves confirmed changes and runs no auto likes reload', async () => {
+  const q = harness()
+  let qqReads = 0
+  let kgReads = 0
+  const local = playlistStore(q, {
+    getFavSongs: async () => { qqReads++; return { list: [] } },
+  }, [], {
+    settings: { 'common.kg_cookie': 'userid=7; token=test' },
+    kg: { getUserPlaylists: async () => { kgReads++; return { success: true, data: { createdList: [], collectedList: [] } } } },
+  })
+  const qq = local.capturePlaylistAccount('tx')
+  const kg = local.capturePlaylistAccount('kg')
+  assert.equal(local.commitPlatformTracksWrite(qq, true, () => local.addTxLikedSong('42'), {
+    reloadMissingLikes: false,
+  }), true)
+  assert.equal(local.commitPlatformTracksWrite(kg, true, undefined, {
+    reloadMissingLikes: false,
+  }), true)
+  await tick()
+  assert.equal(qqReads, 0)
+  assert.equal(kgReads, 0)
+  assert.ok(local.state.tx_liked_song_ids.has('42'))
+  assert.equal(local.state.kg_liked_song_ids.size, 0)
+  const modal = readFileSync(new URL('../../src/components/MusicMultiAddModal/MusicMultiAddModal.tsx', import.meta.url), 'utf8')
+  assert.doesNotMatch(modal, /refreshPlatformFavoriteSongs/)
+  assert.match(modal, /if \(!likes \|\| !failedCount\) notifyPlaylistDetailChanged/)
+  assert.match(modal, /if \(!likes \|\| confirmed\) notifyPlaylistDetailChanged/)
+})
+
+test('KG batch API distinguishes all, partial, explicit zero, and unknown confirmations', async () => {
+  let info
+  const { addSongsToPlaylist } = load('src/utils/musicSdk/kg/utils/api.ts', {
+    axios: async () => ({ data: { status: 1, data: { info } } }),
+    'react-native-quick-md5': { stringMd5: () => 'fake-hash' },
+    '@craftzdog/react-native-buffer': { Buffer },
+    './crypto': {},
+    '@/utils/common': {},
+    '@/utils/hooks/useCookieGuard': {},
+    '@/utils/accountInfo': {},
+  })
+  const songs = [{ name: 'One', hash: 'fake-a' }, { name: 'Two', hash: 'fake-b' }]
+  for (const [rows, expected] of [[[{}, {}], 2], [[{}], 1], [[], 0], [undefined, null]]) {
+    info = rows
+    const result = await addSongsToPlaylist('userid=7; token=test', 10, songs)
+    assert.equal(result.success, true)
+    assert.equal(result.addedCount, expected)
+  }
+})
+
+test('KG uncertain batch readiness blocks stale heart writes until an explicit interaction reloads likes', async () => {
+  for (const addedCount of [1, null, 0]) {
+    const writes = []
+    let remote = [{ hash: 'old-song', fileId: 1 }]
+    let reads = 0
+    const kg = {
+      getUserPlaylists: async () => ({
+        success: true,
+        data: { createdList: [{ id: '7', listid: 7, isFavorites: true }], collectedList: [] },
+      }),
+      getPlaylistSongs: async () => {
+        reads++
+        return { success: true, data: { list: remote } }
+      },
+      addSongToPlaylist: async () => {
+        writes.push('add')
+        return { success: true }
+      },
+      removeSongsFromPlaylist: async (_, __, fileIds) => {
+        writes.push(...fileIds)
+        return { success: true }
+      },
+    }
+    const f = await likeActionHarness(kg)
+    const account = f.capturePlaylistAccount('kg')
+    await f.refreshPlatformLibrary('kg')
+    assert.equal(f.arePlatformLikesReady(account), true)
+    assert.deepEqual(Array.from(f.state.kg_liked_song_ids), ['old-song'])
+    assert.equal(reads, 1)
+    if (addedCount !== 0) remote = [...remote, { hash: 'new-song', fileId: 2 }]
+    assert.equal(f.commitPlatformTracksWrite(account, true, undefined, {
+      reloadMissingLikes: false, likesStateIncomplete: addedCount !== 0,
+    }), true)
+    await tick()
+    assert.equal(reads, 1)
+    assert.deepEqual(Array.from(f.state.kg_liked_song_ids), ['old-song'])
+    if (addedCount === 0) {
+      assert.equal(f.arePlatformLikesReady(account), true)
+      continue
+    }
+    assert.equal(f.arePlatformLikesReady(account), false)
+    const song = { source: 'kg', meta: { hash: 'new-song', songId: 'new-song' } }
+    await f.actions.handleKgLikeMusic(song)
+    await tick()
+    assert.equal(reads, 2)
+    assert.deepEqual(writes, [])
+    assert.equal(f.arePlatformLikesReady(account), true)
+    assert.equal(f.state.kg_liked_song_ids.has('new-song'), true)
+    await f.actions.handleKgLikeMusic(song)
+    assert.deepEqual(writes, [2])
+    assert.equal(f.state.kg_liked_song_ids.has('new-song'), false)
   }
 })

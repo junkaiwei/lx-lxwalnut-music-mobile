@@ -216,13 +216,22 @@ export const refreshPlatformFavoriteSongs = (account: PlaylistAccount) => {
         return wyUser.getLikedSongList(userState.wy_uid, capturePlaylistAccount(source).cookie)
       }
       if (source === 'tx') {
-        for (let page = 1; isFresh(); page++) {
-          const { list, hasMore } = await txUser.getFavSongs(page, 100)
-          ids.push(...list.map((song: { mid: string }) => song.mid))
-          if (!hasMore) break
-          if (!list.length) throw new Error('获取喜欢歌曲失败')
+        const seen = new Set<string>()
+        let begin = 0
+        let total: number | undefined
+        while (isFresh()) {
+          const { list, hasMore, total: pageTotal } = await txUser.getFavSongs(begin, 100)
+          if (total !== undefined && pageTotal !== undefined && pageTotal !== total)
+            throw new Error('获取喜欢歌曲失败：读取时歌单发生变化')
+          total ??= pageTotal
+          begin += list.length
+          for (const song of list) seen.add(song.mid)
+          if (seen.size !== begin || (total !== undefined && begin > total))
+            throw new Error('获取喜欢歌曲失败：服务端返回了重复或不一致的结果')
+          if (!hasMore && (total === undefined || begin === total)) break
+          if (!list.length) throw new Error('获取喜欢歌曲失败：分页不完整')
         }
-        return ids
+        return [...seen]
       }
 
       const favorite = userState.kg_subscribed_playlists.find((p) => p.isFavorites)
@@ -332,15 +341,19 @@ export const commitPlaylistWrite = (account: PlaylistAccount, apply?: () => void
 export const commitPlatformTracksWrite = (
   account: PlaylistAccount,
   isLikes: boolean,
-  apply?: () => void
+  apply?: () => void,
+  { reloadMissingLikes = true, likesStateIncomplete = false } = {}
 ) => {
   const committed = commitPlatformWrite(
     account,
     isLikes ? ['playlists', 'likes'] : 'playlists',
-    apply
+    () => {
+      if (isLikes && likesStateIncomplete) loadedLikes.delete(account.source)
+      apply?.()
+    }
   )
   // Adding directly to the likes playlist does not require the previous likes to be loaded.
-  if (committed && isLikes && !arePlatformLikesReady(account))
+  if (committed && isLikes && reloadMissingLikes && !arePlatformLikesReady(account))
     void ensurePlatformLikes(account).catch(() => {})
   return committed
 }

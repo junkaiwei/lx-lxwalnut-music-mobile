@@ -7,7 +7,6 @@ import userState, { type TxPlaylistInfo } from '@/store/user/state'
 
 import { httpFetch } from '../../request'
 import { zzcSign } from './utils/crypto'
-import { log as errorLog } from '@/utils/log'
 import { txLog } from '@/utils/log'
 import { extractAccountInfo } from '@/utils/accountInfo'
 import { buildQQComm, createQQDevice, getQQQimei, parseQQCookieCredential } from './login'
@@ -28,6 +27,7 @@ import { postQQAuth } from './qqAuthRequest'
 import musicSearch from './musicSearch'
 import type { TxSearchFixInfo } from '@/utils/txSongMetaFix'
 import { rememberQQTrackId } from './qqTrackIdentity'
+import { parseQQDissPage } from './qqDiss'
 
 const TX_API_HOST = 'c.y.qq.com'
 /*
@@ -528,7 +528,6 @@ export default {
   async addSongToPlaylist(
     listId: string,
     songMids: string[],
-    _retryNum = 0,
     songMeta?: Record<string, { name: string; singer: string }>
   ): Promise<any> {
     const result = await this.writePlaylistTracks('AddSonglist', listId, songMids, songMeta)
@@ -672,7 +671,7 @@ export default {
   /**
    * Get user's favorited songs (My Favorites)
    */
-  async getFavSongs(page = 1, pageSize = 30, retryNum = 0): Promise<any> {
+  async getFavSongs(begin = 0, pageSize = 30, retryNum = 0): Promise<any> {
     const maxRetries = 3
     const retryDelay = 200
     const snapshot = captureQQSession()
@@ -689,7 +688,7 @@ export default {
         disstid: 0,
         dirid: 201,
         tag: true,
-        song_begin: (page - 1) * pageSize,
+        song_begin: begin,
         song_num: pageSize,
         userinfo: true,
         orderlist: true,
@@ -715,9 +714,11 @@ export default {
       }
 
       const data = body.req_0?.data || {}
-      const songs = data.songlist || []
+      if (data.retCode != null && data.retCode !== 0) throw new Error('获取收藏歌曲失败')
+      const dissPage = parseQQDissPage(data, begin, pickSongCount(data.dirinfo) || undefined)
+      if (!dissPage) throw new Error('获取收藏歌曲失败')
+      const { list: songs, total, hasMore } = dissPage
       for (const song of songs) rememberQQTrackId(song.songmid || song.mid, song.id)
-      const total = pickSongCount(data.dirinfo)
 
       return {
         list: songs.map((song: any) => ({
@@ -733,13 +734,11 @@ export default {
           source: 'tx',
         })),
         total,
-        page,
-        pageSize,
-        hasMore: page * pageSize < total,
+        hasMore,
         dirInfo: {
           id: data.dirinfo?.id,
           name: data.dirinfo?.title,
-          songCount: pickSongCount(data.dirinfo),
+          songCount: total ?? 0,
         },
       }
     } catch (error: any) {
@@ -750,7 +749,7 @@ export default {
       ) {
         await new Promise((resolve) => setTimeout(resolve, retryDelay))
         if (!isCurrentQQAccount(snapshot)) throw new QQAuthenticationError()
-        return this.getFavSongs(page, pageSize, retryNum + 1)
+        return this.getFavSongs(begin, pageSize, retryNum + 1)
       }
       throw error
     }
@@ -840,7 +839,7 @@ export default {
    * @param listId Playlist ID
    * @param songMids Song mid list
    */
-  async removeSongFromPlaylist(listId: string, songMids: string[], _retryNum = 0): Promise<any> {
+  async removeSongFromPlaylist(listId: string, songMids: string[]): Promise<any> {
     const result = await this.writePlaylistTracks('DelSonglist', listId, songMids)
     return {
       success: true,
@@ -856,7 +855,7 @@ export default {
   /**
    * Delete playlist
    */
-  async deletePlaylist(dirid: number, retryNum = 0): Promise<any> {
+  async deletePlaylist(dirid: number): Promise<any> {
     const snapshot = captureQQSession()
     const cookie = snapshot.cookie
 
@@ -896,14 +895,8 @@ export default {
         message: '删除成功',
         dirid: body?.req_0?.data?.dirid,
       }
-    } catch (error: any) {
-      txLog.error(
-        `playlist_delete_failed stage=api_request reason=unknown dirid=${dirid} attempt=${retryNum + 1} maxAttempts=3`
-      )
-      errorLog.error(
-        `ACCOUNT playlist_delete_failed platform=tx stage=api_request reason=unknown dirid=${dirid}`
-      )
-
+    } catch (error) {
+      txLog.error(`playlist_delete_failed stage=api_request dirid=${dirid}`)
       throw error
     }
   },
@@ -912,7 +905,7 @@ export default {
    * Create playlist
    * @param name Playlist name
    */
-  async createPlaylist(name: string, retryNum = 0): Promise<any> {
+  async createPlaylist(name: string): Promise<any> {
     const snapshot = captureQQSession()
     const cookie = snapshot.cookie
 
@@ -948,12 +941,8 @@ export default {
         dirid: newDirid,
         name: name,
       }
-    } catch (error: any) {
-      txLog.error(
-        `playlist_create_failed stage=api_request reason=unknown name="${name}" attempt=${retryNum + 1} maxAttempts=3`
-      )
-      errorLog.error(`ACCOUNT playlist_create_failed platform=tx stage=api_request reason=unknown`)
-
+    } catch (error) {
+      txLog.error(`playlist_create_failed stage=api_request`)
       throw error
     }
   },
@@ -1032,7 +1021,7 @@ export default {
     return true
   },
 
-  async favAlbum(albumId: number | string, isFav: boolean, retryNum = 0): Promise<any> {
+  async favAlbum(albumId: number | string, isFav: boolean): Promise<any> {
     const snapshot = captureQQSession()
     const cookie = snapshot.cookie
 
@@ -1080,14 +1069,8 @@ export default {
       }
 
       return { success: true, message: isFav ? '收藏成功' : '取消收藏成功' }
-    } catch (error: any) {
-      txLog.error(
-        `album_fav_failed stage=api_request reason=unknown albumId=${numericId} isFav=${isFav} attempt=${retryNum + 1} maxAttempts=3`
-      )
-      errorLog.error(
-        `ACCOUNT album_fav_failed platform=tx stage=api_request reason=unknown albumId=${numericId}`
-      )
-
+    } catch (error) {
+      txLog.error(`album_fav_failed stage=api_request albumId=${numericId} isFav=${isFav}`)
       throw error
     }
   },
@@ -1171,7 +1154,7 @@ export default {
     }
   },
 
-  async favPlaylist(playlistId: number | string, isFav: boolean, retryNum = 0): Promise<any> {
+  async favPlaylist(playlistId: number | string, isFav: boolean): Promise<any> {
     const snapshot = captureQQSession()
     const cookie = snapshot.cookie
 
@@ -1223,14 +1206,8 @@ export default {
       }
 
       return { success: true, message: isFav ? '收藏成功' : '已取消收藏' }
-    } catch (error: any) {
-      txLog.error(
-        `playlist_fav_failed stage=api_request reason=unknown playlistId=${numericId} isFav=${isFav} attempt=${retryNum + 1} maxAttempts=3`
-      )
-      errorLog.error(
-        `ACCOUNT playlist_fav_failed platform=tx stage=api_request reason=unknown playlistId=${numericId}`
-      )
-
+    } catch (error) {
+      txLog.error(`playlist_fav_failed stage=api_request playlistId=${numericId} isFav=${isFav}`)
       throw error
     }
   },

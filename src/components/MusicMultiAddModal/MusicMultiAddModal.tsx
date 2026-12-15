@@ -1,4 +1,4 @@
-import { commitPlatformTracksWrite, refreshPlatformFavoriteSongs } from '@/core/platformPlaylists'
+import { commitPlatformTracksWrite } from '@/core/platformPlaylists'
 import userState from '@/store/user/state'
 import { capturePlaylistAccount, isCurrentPlaylistAccount } from '@/core/platformPlaylistSession'
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react'
@@ -177,7 +177,7 @@ export default forwardRef<MusicMultiAddModalType, MusicMultiAddModalProps>(({ on
         .reverse()
 
       txApi
-        .addSongToPlaylist(toListId, songMids, 0, songMeta)
+        .addSongToPlaylist(toListId, songMids, songMeta)
         .then((res: any) => {
           if (!isCurrentPlaylistAccount(account)) return
           const likes = res.isLikedPlaylist
@@ -186,14 +186,15 @@ export default forwardRef<MusicMultiAddModalType, MusicMultiAddModalProps>(({ on
           const fixedSongs = res?.fixedSongs ?? []
           const confirmedIds: string[] = res.confirmedIds
           if (
-            !commitPlatformTracksWrite(account, likes, () => {
-              if (likes) confirmedIds.forEach(addTxLikedSong)
-            })
+            !commitPlatformTracksWrite(
+              account,
+              likes,
+              () => { if (likes) confirmedIds.forEach(addTxLikedSong) },
+              { reloadMissingLikes: failedCount === 0 }
+            )
           )
             return
-          if (likes && failedCount) void refreshPlatformFavoriteSongs(account).catch(() => {})
-
-          notifyPlaylistDetailChanged({ source: 'tx', listId: toListId })
+          if (!likes || !failedCount) notifyPlaylistDetailChanged({ source: 'tx', listId: toListId })
           let fixedCount = 0
           if (fixedSongs.length > 0) {
             try {
@@ -277,16 +278,27 @@ export default forwardRef<MusicMultiAddModalType, MusicMultiAddModalProps>(({ on
           )
           const confirmed = result.addedCount === songsInfo.length
           if (
-            !commitPlatformTracksWrite(account, likes, () => {
-              if (likes && confirmed)
-                selectedList.forEach((m) => addKgLikedSong(m.meta.hash || m.meta.songId))
-            })
+            !commitPlatformTracksWrite(
+              account,
+              likes,
+              () => {
+                if (likes && confirmed)
+                  selectedList.forEach((m) => addKgLikedSong(m.meta.hash || m.meta.songId))
+              },
+              { reloadMissingLikes: confirmed, likesStateIncomplete: !confirmed && result.addedCount !== 0 }
+            )
           )
             return
-          if (likes && !confirmed) void refreshPlatformFavoriteSongs(account).catch(() => {})
           onAdded?.()
-          toast(t('list_edit_action_tip_add_success'))
-          notifyPlaylistDetailChanged({ source: 'kg', listId: toListId })
+          const addedCount = result.addedCount
+          toast(
+            confirmed
+              ? t('list_edit_action_tip_add_success')
+              : addedCount !== null && addedCount >= 0 && addedCount < songsInfo.length
+                ? `酷狗只返回 ${addedCount}/${songsInfo.length} 条添加结果，未确认具体曲目，请手动刷新歌单查看`
+                : '酷狗未返回可确认的添加结果，请手动刷新歌单查看'
+          )
+          if (!likes || confirmed) notifyPlaylistDetailChanged({ source: 'kg', listId: toListId })
         })
         .catch((err) => {
           if (!isCurrentPlaylistAccount(account)) return

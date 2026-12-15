@@ -5,6 +5,7 @@ import { decodeName, formatPlayTime, dateFormat, formatPlayCount } from '../../i
 import { formatSingerName, pickAuthorAvatar } from '../utils'
 import { getBatchMusicQualityInfo } from './quality_detail'
 
+import { parseQQDissPage } from './qqDiss'
 import { QQAuthenticationError } from './qqCookie'
 import {
   captureQQSession,
@@ -57,13 +58,6 @@ const fetchDissPage = async ({ id, begin, num, signed, session }) => {
   return body?.code === 0 && body.req_0?.code === 0 ? body.req_0.data : undefined
 }
 
-const reportedDissCount = (data) => {
-  const raw = data?.total_song_num ?? data?.songnum
-  if (typeof raw !== 'number' && !(typeof raw === 'string' && /^\d+$/.test(raw))) return
-  const total = Number(raw)
-  return Number.isSafeInteger(total) && total >= 0 ? total : undefined
-}
-
 const pageFingerprint = (songs) => {
   const ids = songs.map((song) => song?.mid ?? song?.songmid ?? song?.id ?? song?.songid)
   return ids.length && ids.every((id) => id != null) ? JSON.stringify(ids) : ''
@@ -72,9 +66,10 @@ const pageFingerprint = (songs) => {
 /** A partial or moving snapshot must not replace a complete local playlist. */
 const collectAllDissSongs = async (data, { id, signed, session, fetchPage }) => {
   assertAccount(session)
-  let songs = Array.isArray(data?.songlist) ? [...data.songlist] : []
-  let total = reportedDissCount(data)
-  let moreAvailable = data?.hasmore === 1 || data?.hasmore === true
+  const first = parseQQDissPage(data, 0)
+  let songs = first?.list ?? []
+  let total = first?.total
+  let moreAvailable = first?.hasMore
   const seen = new Set()
   const firstPage = pageFingerprint(songs)
   if (firstPage) seen.add(firstPage)
@@ -82,38 +77,37 @@ const collectAllDissSongs = async (data, { id, signed, session, fetchPage }) => 
 
   while (moreAvailable || (total !== undefined && songs.length < total)) {
     if (++pages > 1000) throw new Error('获取QQ歌单详情失败：超过分页上限')
-    const page = await (fetchPage
+    const pageData = await (fetchPage
       ? fetchPage(songs.length)
       : fetchDissPage({ id, begin: songs.length, num: 100, signed, session }))
     assertAccount(session)
-    if (!Array.isArray(page?.songlist) || !page.songlist.length) {
+    const page = parseQQDissPage(pageData, songs.length)
+    if (!page?.list.length) {
       throw new Error('获取QQ歌单详情失败：分页不完整')
     }
-    const pageTotal = reportedDissCount(page)
+    const pageTotal = page.total
     if (total !== undefined && pageTotal !== undefined && pageTotal !== total) {
       throw new Error('获取QQ歌单详情失败：读取时歌单发生变化')
     }
-    const fingerprint = pageFingerprint(page.songlist)
+    const fingerprint = pageFingerprint(page.list)
     if (fingerprint && seen.has(fingerprint)) {
       throw new Error('获取QQ歌单详情失败：服务端重复返回同一页')
     }
     if (fingerprint) seen.add(fingerprint)
-    songs = songs.concat(page.songlist)
+    songs = songs.concat(page.list)
     total ??= pageTotal
-    moreAvailable = page.hasmore === 1 || page.hasmore === true
+    moreAvailable = page.hasMore
   }
   if (total !== undefined && songs.length !== total) {
     throw new Error('获取QQ歌单详情失败：曲目总数不一致')
   }
-  return { data, songs }
+  return { data, songs, total: total ?? songs.length }
 }
 
 const isEmptyDiss = (data) => {
-  const total = data?.total_song_num ?? data?.songnum
+  const page = parseQQDissPage(data, 0)
   return (
-    Array.isArray(data?.songlist) &&
-    data.songlist.length === 0 &&
-    (total === 0 || total === '0') &&
+    page?.total === 0 && page.list.length === 0 && !page.hasMore &&
     (data.retCode == null || data.retCode === 0)
   )
 }
@@ -359,7 +353,7 @@ export default {
         list,
         page: 1,
         limit: songs.length + 1,
-        total: songs.length ? (data.total_song_num ?? data.songnum ?? songs.length) : 0,
+        total: collected.total,
         source: 'tx',
         info: {
           name: dirInfo.title || dirInfo.dissname || '',
@@ -439,7 +433,7 @@ export default {
       list,
       page: 1,
       limit: songs.length + 1,
-      total: songs.length ? (data.total_song_num ?? data.songnum ?? songs.length) : 0,
+      total: collected.total,
       source: 'tx',
       info: {
         name: dirInfo.title || dirInfo.dissname || '',
@@ -503,7 +497,7 @@ export default {
     const body = await fetchPage(0)
     if (body?.code !== this.successCode) return this.getListDetail2(id, tryNum + 1, session)
     if (body.req_1?.code !== this.successCode) throw new Error('获取QQ歌单详情失败')
-    const { data: result, songs } = await collectAllDissSongs(body.req_1.data, {
+    const { data: result, songs, total } = await collectAllDissSongs(body.req_1.data, {
       id,
       session,
       fetchPage: async (begin) => {
@@ -521,7 +515,7 @@ export default {
       list,
       page: 1,
       limit: this.limit_song,
-      total: songs.length ? (result.total_song_num ?? result.songnum ?? songs.length) : 0,
+      total,
       source: 'tx',
       info: {
         name: dirInfo.title || dirInfo.dissname || '',

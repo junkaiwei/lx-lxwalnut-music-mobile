@@ -1168,7 +1168,7 @@ export async function addSongsToPlaylist(
   listid: number,
   songsInfo: Array<{ name: string; hash: string; album_id?: number; mixsongid?: number }>,
   onLog?: LogCallback
-): Promise<{ success: boolean; message: string; addedCount: number }> {
+): Promise<{ success: boolean; message: string; addedCount: number | null }> {
   const log = (msg: string) => emitErrorLog(msg, onLog)
 
   const cookieObj = cookieToJson(cookie)
@@ -1243,7 +1243,7 @@ export async function addSongsToPlaylist(
 
     const result = response.data
     if (result.status === 1 || result.error_code === 0) {
-      const addedCount = result.data?.info?.length || songsInfo.length
+      const addedCount = Array.isArray(result.data?.info) ? result.data.info.length : null
       return { success: true, message: '添加成功', addedCount }
     } else {
       log(

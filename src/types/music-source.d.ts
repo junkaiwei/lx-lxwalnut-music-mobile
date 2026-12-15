@@ -502,7 +502,6 @@ declare namespace LX {
         | [
             listId: string | number,
             songMids: string[],
-            retryNum?: number,
             songMeta?: Record<string, { name: string; singer: string }>,
           ]
         | [cookie: string, listId: string | number, songInfo: any]
@@ -576,7 +575,7 @@ declare namespace LX {
 
     /** Get favorited songs (tx) */
     getFavSongs?(
-      page?: number,
+      begin?: number,
       pageSize?: number,
       retryNum?: number
     ): Promise<{
