@@ -13,7 +13,9 @@ import { ListInfoContext } from './state'
 import ActionBar from './ActionBar'
 import syncSourceList from '@/core/syncSourceList'
 import {
+  arePlatformPlaylistsReady,
   commitPlaylistWrite,
+  ensurePlatformPlaylists,
   removePlatformPlaylistFromStore,
 } from '@/core/platformPlaylists'
 import { capturePlaylistAccount, isCurrentPlaylistAccount } from '@/core/platformPlaylistSession'
@@ -35,7 +37,6 @@ import { setPlaylistTitle, requestFullscreenDetail, releaseFullscreenDetail } fr
 import commonState from '@/store/common/state'
 import {
   useIsWyPlaylistSubscribed,
-  useOnDemandPlatformPlaylists,
   useTxSubscribedPlaylists,
   useWySubscribedPlaylists,
   useWyUid,
@@ -45,11 +46,12 @@ import wyApi from '@/utils/musicSdk/wy/user'
 import txUserApi from '@/utils/musicSdk/tx/user'
 import kgUserApi from '@/utils/musicSdk/kg/user'
 import settingState from '@/store/setting/state'
+import userState from '@/store/user/state'
 import { addWySubscribedPlaylist, addTxSubscribedPlaylist } from '@/store/user/action'
 import { COMPONENT_IDS } from '@/config/constant'
 import { type DetailInfo } from './state'
 import songlistState from '@/store/songlist/state'
-import { getListDetail, isSamePlaylistDetail } from '@/core/songlist'
+import { getListDetail } from '@/core/songlist'
 import { SOURCE_BRAND_COLORS } from '@/config/constant'
 import { usePlayerMusicInfo } from '@/store/player/hook.ts'
 import MusicInfoOnline = LX.Music.MusicInfoOnline
@@ -150,6 +152,7 @@ const ListHeader = ({
   }, [showSubscribe, info.source, isWyCreator, txCookie])
 
   const collectSheetRef = useRef<CollectChoiceSheetType>(null)
+  const qqCollectionPending = useRef(false)
 
   const platformCollectEnabled =
     showSubscribeButton && (info.source === 'wy' || info.source === 'tx')
@@ -169,34 +172,34 @@ const ListHeader = ({
         toast('这个歌单不支持收藏（缺少 QQ 歌单 id）')
         return
       }
+      if (qqCollectionPending.current) return
+      qqCollectionPending.current = true
       const account = capturePlaylistAccount('tx')
-      txUserApi
-        .favPlaylist(numericId, newSubState)
-        .then(() => {
-          if (
-            !commitPlaylistWrite(account, () => {
-              if (newSubState) {
-                addTxSubscribedPlaylist({
-                  id: 'tx__' + numericId,
-                  tid: numericId,
-                  dirid: 0,
-                  name: detailInfo.name,
-                  cover: detailInfo.imgUrl || '',
-                  songCount: Number(info.total) || 0,
-                  desc: detailInfo.desc,
-                  isFavorites: false,
-                  isCollected: true,
-                })
-              } else removePlatformPlaylistFromStore('tx', numericId, true)
+      void (async () => {
+        if (!arePlatformPlaylistsReady(account, false)) await ensurePlatformPlaylists('tx', false, account)
+        if (!isCurrentPlaylistAccount(account) || !arePlatformPlaylistsReady(account, false)) return
+        const add = !userState.tx_subscribed_playlists.some((p) => p.isCollected && Number(p.tid) === numericId)
+        await txUserApi.favPlaylist(numericId, add)
+        if (!commitPlaylistWrite(account, () => {
+          if (add) {
+            addTxSubscribedPlaylist({
+              id: 'tx__' + numericId,
+              tid: numericId,
+              dirid: 0,
+              name: detailInfo.name,
+              cover: detailInfo.imgUrl || '',
+              songCount: Number(info.total) || 0,
+              desc: detailInfo.desc,
+              isFavorites: false,
+              isCollected: true,
             })
-          )
-            return
-          toast(newSubState ? '已收藏到 QQ 音乐' : '已取消收藏')
-        })
-        .catch((err: unknown) => {
-          if (isCurrentPlaylistAccount(account))
-            toast('操作失败：' + (err instanceof Error ? err.message : String(err)))
-        })
+          } else removePlatformPlaylistFromStore('tx', numericId, true)
+        })) return
+        toast(add ? '已收藏到 QQ 音乐' : '已取消收藏')
+      })().catch((err: unknown) => {
+        if (isCurrentPlaylistAccount(account))
+          toast('操作失败：' + (err instanceof Error ? err.message : String(err)))
+      }).finally(() => { qqCollectionPending.current = false })
       return
     }
 
@@ -427,9 +430,6 @@ export default ({
   showBack?: boolean
   collectedView?: boolean
 }) => {
-  useOnDemandPlatformPlaylists(info.source === 'tx' && !useLocalData ? 'tx' : 'local', {
-    createdOnly: !showSubscribe,
-  })
   const musicListRef = useRef<MusicListType>(null)
   const musicPositionModalRef = useRef<MusicPositionModalType>(null)
   const musicToggleModalRef = useRef<MusicToggleModalType>(null)
@@ -495,18 +495,18 @@ export default ({
   )
 
   const refreshList = useCallback(
-    (isRefresh = false, reuseDetail = false) => {
+    () => {
       console.log(
-        `[LIST][load] detail_page_refresh_triggered source=${info.source} id=${info.id} isRefresh=${isRefresh}`
+        `[LIST][load] detail_page_refresh_triggered source=${info.source} id=${info.id}`
       )
       musicListRef.current
-        ?.loadList(info.source, info.id, isRefresh, reuseDetail)
+        ?.loadList(info.source, info.id)
         .then((detail) => {
           setDetailInfo((prev) => ({ ...detail, imgUrl: detail.imgUrl || prev.imgUrl }))
         })
         .catch((err) => {
           console.error(
-            `[LIST][detail] refresh_failed source=${info.source} id=${info.id} isRefresh=${isRefresh} name=${
+            `[LIST][detail] refresh_failed source=${info.source} id=${info.id} name=${
               err?.name
             } message=${err?.message} stack=${err?.stack}`,
             err instanceof Error ? err.message : err
@@ -523,7 +523,7 @@ export default ({
       )
       return
     }
-    refreshList(false)
+    refreshList()
   }, [refreshList, useLocalData])
 
   useEffect(() => {
@@ -551,46 +551,6 @@ export default ({
     if (!info.img) return
     setDetailInfo((prev) => (prev.imgUrl ? prev : { ...prev, imgUrl: info.img as string }))
   }, [info.img])
-
-  useEffect(() => {
-    if (useLocalData) return
-    // Normalize ID for event matching: strip all known prefixes so different ID formats match
-    const normalizeId = (id: string) =>
-      id.toString().replace('kg__', '').replace('collection_', '').replace('id_', '')
-
-    let refreshTimer: ReturnType<typeof setTimeout> | undefined
-    const handlePlaylistUpdate = ({
-      source,
-      listId,
-      addedSong,
-    }: {
-      source: string
-      listId: string
-      addedSong?: any
-    }) => {
-      if (info.source !== source) return
-      const reuseDetail = isSamePlaylistDetail(info.source, info.id, listId)
-      if (reuseDetail || normalizeId(info.id) === normalizeId(listId)) {
-        if (addedSong) {
-          musicListRef.current?.addSongToList(addedSong)
-        } else {
-          if (refreshTimer != null) clearTimeout(refreshTimer)
-          const account = source === 'wy' || source === 'tx' || source === 'kg'
-            ? capturePlaylistAccount(source)
-            : undefined
-          refreshTimer = setTimeout(() => {
-            if (account && !isCurrentPlaylistAccount(account)) return
-            refreshList(true, reuseDetail)
-          }, 100)
-        }
-      }
-    }
-    global.app_event.on('playlist_updated', handlePlaylistUpdate)
-    return () => {
-      if (refreshTimer != null) clearTimeout(refreshTimer)
-      global.app_event.off('playlist_updated', handlePlaylistUpdate)
-    }
-  }, [info.id, info.source, refreshList, useLocalData])
 
   useEffect(() => {
     const onBackPress = () => {
