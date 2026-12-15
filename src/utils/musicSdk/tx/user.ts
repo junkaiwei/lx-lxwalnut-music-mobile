@@ -489,31 +489,6 @@ export default {
     return { tracks, failedMids, candidates }
   },
 
-  async confirmPlaylistBatch(
-    method: PlaylistWriteMethod,
-    tid: number,
-    batch: WriteTrack[],
-    snapshot: ReturnType<typeof captureQQSession>
-  ) {
-    try {
-      if (!isCurrentQQAccount(snapshot)) throw new QQAuthenticationError()
-      const detail = await this.getPlaylistDetail(String(tid))
-      if (!isCurrentQQAccount(snapshot)) throw new QQAuthenticationError()
-      if (String(detail.id) !== String(tid) || !Array.isArray(detail.songs)) return false
-      const ids = new Set(detail.songs.map((entry: any) => positiveWireId(entry.id)))
-      if (method === 'AddSonglist') return batch.every((track) => ids.has(track.songId))
-      // Absence is evidence only when the service reported the complete list.
-      return (
-        detail.songCount != null && Number(detail.songCount) === detail.songs.length &&
-        !ids.has(undefined) &&
-        batch.every((track) => !ids.has(track.songId))
-      )
-    } catch {
-      if (!isCurrentQQAccount(snapshot)) throw new QQAuthenticationError()
-      return false
-    }
-  },
-
   async writePlaylistTracks(
     method: PlaylistWriteMethod,
     listId: string,
@@ -549,8 +524,6 @@ export default {
       if (!isCurrentQQAccount(snapshot)) throw new QQAuthenticationError()
       const batch = tracks.slice(offset, offset + 100)
       const isLikedPlaylist = target.dirId === 201
-      const confirmBatch = () =>
-        !isLikedPlaylist && this.confirmPlaylistBatch(method, target.tid, batch, snapshot)
       const payload = {
         comm: adding
           ? { ct: 11, cv: 14090008, v: 14090008, chid: '10003505', tmeAppID: 'qqmusic' }
@@ -567,47 +540,33 @@ export default {
         },
       }
 
-      let body
-      let received = false
       let failure: Error | undefined
       try {
-        body = await this.sendSignedRequest(payload, snapshot)
-        received = true
-      } catch (error) {
-        if (error instanceof QQAuthenticationError) {
-          failure = error
-        } else if (!(await confirmBatch())) {
-          failure = new Error(`${label}结果未确认；未自动重试`)
-        }
-      }
-      if (body) {
-        const reply = body.req_0
+        const body = await this.sendSignedRequest(payload, snapshot)
+        const reply = body?.req_0
         const data = reply?.data
         const retCode = data?.retCode
-        const errorCodes = [body.code, reply?.code, retCode]
+        const errorCodes = [body?.code, reply?.code, retCode]
         const errorIndex = errorCodes.findIndex((code) => code != null && code !== 0)
         const explicitError = errorCodes[errorIndex]
         if (errorIndex !== -1) {
           const safeCode = (code: unknown) => typeof code === 'number' && Number.isSafeInteger(code) ? code : '-'
           txLog.warn(
-            `playlist_write_rejected method=${method} target=${isLikedPlaylist ? 'liked' : 'playlist'} layer=${['outer', 'inner', 'retCode'][errorIndex]} outer=${safeCode(body.code)} inner=${safeCode(reply?.code)} retCode=${safeCode(retCode)}`
+            `playlist_write_rejected method=${method} target=${isLikedPlaylist ? 'liked' : 'playlist'} layer=${['outer', 'inner', 'retCode'][errorIndex]} outer=${safeCode(body?.code)} inner=${safeCode(reply?.code)} retCode=${safeCode(retCode)}`
           )
           failure = explicitError === 1000 || explicitError === 1001
             ? new QQAuthenticationError()
             : new Error(`${label}失败，错误码: ${explicitError}`)
         } else if (
-          (isLikedPlaylist && (body.code !== 0 || reply?.code !== 0)) ||
-          retCode !== 0 ||
+          errorCodes.some((code) => code !== 0) ||
           (adding && positiveWireId(data?.result?.dirId) !== target.dirId)
         ) {
-          if (!(await confirmBatch())) {
-            failure = new Error(`${label}结果未确认；未自动重试`)
-          }
-        }
-      } else if (received) {
-        if (!(await confirmBatch())) {
           failure = new Error(`${label}结果未确认；未自动重试`)
         }
+      } catch (error) {
+        failure = error instanceof QQAuthenticationError
+          ? error
+          : new Error(`${label}结果未确认；未自动重试`)
       }
       if (!isCurrentQQAccount(snapshot)) throw new QQAuthenticationError()
       if (failure) {

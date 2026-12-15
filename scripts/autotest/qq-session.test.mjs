@@ -1296,36 +1296,36 @@ test('QQ never silently adds a different recording found by title search', async
   assert.deepEqual(calls, [])
 })
 
-test('QQ checks remote add after the response was lost but never sends the write again', async () => {
-  const { user } = pendingPlaylistWrite(harness())
-  user.getUserPlaylists = async () => [{ id: '12', tid: 12, dirid: 10 }]
-  let attempts = 0
-  let reads = 0
-  user.sendSignedRequest = async () => {
-    attempts++
-    throw new Error('timeout')
+for (const [action, method] of [['add', 'AddSonglist'], ['remove', 'DelSonglist']]) {
+  for (const mode of ['timeout', 'missing outer code', 'missing node code', 'missing retCode', 'empty response', ...(action === 'add' ? ['wrong directory'] : [])]) {
+    test(`QQ ordinary playlist ${action} rejects ${mode} without reading back or retrying`, async () => {
+      const { user } = pendingPlaylistWrite(harness())
+      user.getUserPlaylists = async () => [{ id: '12', tid: 12, dirid: 10 }]
+      let writes = 0
+      let reads = 0
+      user.sendSignedRequest = async ({ req_0 }) => {
+        writes++
+        assert.equal(req_0.method, method)
+        if (mode === 'timeout') throw new Error('timeout')
+        if (mode === 'empty response') return undefined
+        const data = { retCode: 0, result: { dirId: mode === 'wrong directory' ? 20 : 10 } }
+        if (mode === 'missing retCode') delete data.retCode
+        return {
+          ...(mode !== 'missing outer code' && { code: 0 }),
+          req_0: { ...(mode !== 'missing node code' && { code: 0 }), data },
+        }
+      }
+      user.getPlaylistDetail = async () => {
+        reads++
+        return { id: '12', songs: action === 'add' ? [{ id: '200' }] : [], songCount: action === 'add' ? 1 : 0 }
+      }
+      const write = action === 'add' ? user.addSongToPlaylist('12', ['200']) : user.removeSongFromPlaylist('12', ['200'])
+      await assert.rejects(write, /结果未确认/)
+      assert.equal(writes, 1)
+      assert.equal(reads, 0)
+    })
   }
-  user.getPlaylistDetail = async (id) => {
-    reads++
-    return { id, songs: [{ id: '200' }], songCount: 1 }
-  }
-  assert.equal((await user.addSongToPlaylist('12', ['200'])).resolvedCount, 1)
-  assert.equal(attempts, 1)
-  assert.equal(reads, 1)
-})
-
-test('QQ cannot confirm deletion from an incomplete remote page after the response was lost', async () => {
-  const { user } = pendingPlaylistWrite(harness())
-  user.getUserPlaylists = async () => [{ id: '12', tid: 12, dirid: 10 }]
-  let attempts = 0
-  user.sendSignedRequest = async () => {
-    attempts++
-    throw new Error('timeout')
-  }
-  user.getPlaylistDetail = async (id) => ({ id, songs: [{ id: 201 }], songCount: 2 })
-  await assert.rejects(user.removeSongFromPlaylist('12', ['200']), /结果未确认/)
-  assert.equal(attempts, 1)
-})
+}
 
 for (const like of [true, false]) {
   test(`QQ favorite ${like ? 'add' : 'remove'} accepts an explicit reply without reading the song list`, async () => {
