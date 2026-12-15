@@ -32,8 +32,9 @@ const pause = () => {
   return { promise, resolve, reject }
 }
 
-const harness = ({ original = payload(), verify = async () => ({ name: 'test' }), renew } = {}) => {
+const harness = ({ original = payload(), verify = async () => ({ name: 'test' }), renew, loginSource } = {}) => {
   let saved = original
+  let source = loginSource
   let time = NOW
   const writes = []
   const statuses = []
@@ -41,6 +42,7 @@ const harness = ({ original = payload(), verify = async () => ({ name: 'test' })
   const session = createQQSession({
     now: () => time,
     getCookie: () => saved,
+    getLoginSource: () => source,
     writeCookie: (cookie) => {
       writes.push(cookie)
       saved = cookie
@@ -68,6 +70,7 @@ const harness = ({ original = payload(), verify = async () => ({ name: 'test' })
       session.observe()
     },
     get: () => saved,
+    setLoginSource: (value) => { source = value; session.observe() },
   }
 }
 
@@ -825,9 +828,18 @@ test('simultaneous foreground no-op never skips startup validation; early failed
   assert.equal(q.calls.length, 2)
 })
 
-test('QQ signed library reads and writes use the same upstream Cookie field', async () => {
-  const cookie = payload('12345', 'fake-key', NOW) + '; login_type=1; tmeLoginType=2'
-  const access = businessAccess(harness({ original: cookie }))
+for (const [source, cookie, expectedType, loginSource] of [
+  ['web explicit', payload('12345', 'fake-key', NOW) + '; login_type=1; tmeLoginType=2', 2],
+  ['web missing field', payload('12345', 'fake-key', NOW) + '; login_type=1', 0],
+  ['web invalid field', payload('12345', 'fake-key', NOW) + '; login_type=1; tmeLoginType=bogus', 0],
+  ['web explicit zero', payload('12345', 'fake-key', NOW) + '; login_type=1; tmeLoginType=0', 0],
+  ['native', 'uin=12345; qqmusic_key=fake-key; refresh_key=fake-refresh; login_type=3; tmeLoginType=2', 3],
+  ['unclassified pasted cookie without explicit type', 'uin=12345; qqmusic_key=fake-key; login_type=3', 0],
+  ['native default', 'uin=12345; qqmusic_key=fake-key; refresh_key=fake-refresh; tmeLoginType=2', 0],
+  ['explicit web source without refresh fields', 'uin=12345; qm_keyst=fake-key; login_type=1', 0, 'web'],
+  ['explicit native source without refresh key', 'uin=12345; qm_keyst=fake-key; login_type=1; tmeLoginType=2', 1, 'native'],
+]) test(`QQ signed library reads and writes the login type for ${source}`, async () => {
+  const access = businessAccess(harness({ original: cookie, loginSource }))
   const calls = []
   const signedBodies = []
   let remoteLiked = true
@@ -863,7 +875,7 @@ test('QQ signed library reads and writes use the same upstream Cookie field', as
             const { dirId, tid, v_songInfo } = body.req_0.param
             assert.equal(dirId, 201)
             assert.equal(tid, 99)
-            assert.equal(JSON.stringify(v_songInfo), '[{"songId":42,"songType":13}]')
+            assert.equal(JSON.stringify(v_songInfo), '[{"songId":42,"songType":0}]')
             remoteLiked = body.req_0.method === 'AddSonglist'
             data = { retCode: 0, result: { dirId: 201 } }
             break
@@ -902,19 +914,32 @@ test('QQ signed library reads and writes use the same upstream Cookie field', as
   assert.equal(await user.likeSong('42', true), true)
   assert.equal(await user.likeSong('42', false), true)
   assert.deepEqual(calls, [
-    ['GetPlaylistByUin', 1],
-    ['CgiGetDiss', 1],
-    ['CgiGetPlaylistFavInfo', 1],
-    ['CgiGetAlbumFavInfo', 1],
-    ['GetPlaylistByUin', 1],
-    ['AddSonglist', 1],
-    ['GetPlaylistByUin', 1],
-    ['DelSonglist', 1],
+    ['GetPlaylistByUin', expectedType],
+    ['CgiGetDiss', expectedType],
+    ['CgiGetPlaylistFavInfo', expectedType],
+    ['CgiGetAlbumFavInfo', expectedType],
+    ['GetPlaylistByUin', expectedType],
+    ['AddSonglist', expectedType],
+    ['GetPlaylistByUin', expectedType],
+    ['DelSonglist', expectedType],
   ])
   assert.equal(playlists.find((p) => p.isFavorites).name, 'Liked')
   assert.equal(playlists.find((p) => !p.isFavorites).name, 'Created')
   assert.equal(liked.list[0].mid, '42')
   if (liked.list[0].songmid) assert.equal(qqTrackIdentity.getQQLikedSongKey({ songmid: liked.list[0].songmid }), '42')
+})
+
+test('QQ login source follows a same-account renewal but replacing the login source invalidates pending work', async () => {
+  const q = harness({ loginSource: 'web' })
+  const original = q.observe()
+  assert.equal(original.loginSource, 'web')
+  assert.equal((await q.run('hourly')).rotated, true)
+  const renewed = q.observe()
+  assert.equal(renewed.loginSource, 'web')
+  assert.equal(renewed.accountVersion, original.accountVersion)
+  q.setLoginSource('native')
+  assert.equal(q.observe().loginSource, 'native')
+  assert.notEqual(q.observe().accountVersion, renewed.accountVersion)
 })
 
 const loadQQPlaylistDetail = (mode, data, reqCode = 0, pageFor = () => data) => {
@@ -1193,7 +1218,7 @@ const pendingPlaylistWrite = (q) => {
     './qqSessionAccess': businessAccess(q),
     './qqAuthRequest': {},
     './musicSearch': {},
-  })
+  }, { setTimeout })
   return { user, sent, reply, calls }
 }
 
@@ -1227,7 +1252,7 @@ for (const [method, run] of [
     const { user, sent, reply, calls } = pendingPlaylistWrite(q)
     const result = run(user)
     const body = await sent.promise
-    assert.equal(body.comm.tmeLoginType, 1)
+    assert.equal(body.comm.tmeLoginType, 2)
     assert.equal((await q.run('hourly')).rotated, true)
     assert.equal(q.observe().accountVersion, original.accountVersion)
     reply.resolve(writeReply(0, method))
@@ -1246,54 +1271,52 @@ test('QQ refuses to write an unresolved or unowned target', async () => {
   assert.deepEqual(calls, [])
 })
 
-test('QQ dedupes IDs and keeps 100 successful songs after a later batch fails once', async () => {
+for (const [method, countField, write] of [
+  ['AddSonglist', 'resolvedCount', (user, mids) => user.addSongToPlaylist('12', mids)],
+  ['DelSonglist', 'removedCount', (user, mids) => user.removeSongFromPlaylist('12', mids)],
+]) test(`QQ ${method} sends all entries in one request, including duplicates, with songType 0`, async () => {
   const { user } = pendingPlaylistWrite(harness())
   user.getUserPlaylists = async () => [{ id: '12', tid: 12, dirid: 10 }]
   const requests = []
   user.sendSignedRequest = async (body) => {
     requests.push(JSON.parse(JSON.stringify(body)))
-    if (requests.length === 1) return writeReply(0, 'AddSonglist').body
-    return writeReply(80092, 'AddSonglist').body
+    return writeReply(0, method).body
   }
-  const mids = Array.from({ length: 101 }, (_, i) => String(i + 1))
-  const result = await user.addSongToPlaylist('12', [...mids, '1'])
-  assert.equal(result.resolvedCount, 100)
-  assert.equal(result.failedCount, 1)
-  assert.equal(result.failedMids[0], '101')
-  assert.deepEqual(requests.map((body) => body.req_0.param.v_songInfo.length), [100, 1])
-  assert.deepEqual(requests[0].req_0.param.v_songInfo[0], { songId: 1, songType: 13 })
-  assert.deepEqual(requests[0].comm, { ct: 11, cv: 14090008, v: 14090008, chid: '10003505', tmeAppID: 'qqmusic' })
+  const mids = [...Array.from({ length: 101 }, (_, i) => String(i + 1)), '1']
+  const result = await write(user, mids)
+  assert.equal(result[countField], 102)
+  assert.deepEqual(Array.from(result.confirmedIds), mids)
+  assert.equal(result.failedCount, 0)
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].req_0.method, method)
+  assert.deepEqual(requests[0].req_0.param.v_songInfo, mids.map(id => ({ songId: Number(id), songType: 0 })))
+  assert.deepEqual(requests[0].comm, method === 'AddSonglist'
+    ? { ct: 11, cv: 14090008, v: 14090008, chid: '10003505', tmeAppID: 'qqmusic' }
+    : { ct: 24, cv: 1800 })
 })
 
-test('QQ partial remove exposes only confirmed numeric IDs to the actual list UI', async () => {
+test('QQ add uses the upstream exact title/artist fallback after retrying the MID lookup', async () => {
   const { user } = pendingPlaylistWrite(harness())
-  user.getUserPlaylists = async () => [{ id: '12', tid: 12, dirid: 201 }]
-  let calls = 0
-  const mids = Array.from({ length: 101 }, (_, i) => String(i + 1))
-  user.sendSignedRequest = async ({ req_0 }) => {
-    assert.equal(req_0.method, 'DelSonglist')
-    return writeReply(calls++ === 0 ? 0 : 80092).body
+  user.getUserPlaylists = async () => [{ id: '12', tid: 12, dirid: 10 }]
+  const fix = { songmid: 'different-mid', songId: 200 }
+  const lookups = []
+  const writes = []
+  user.getSongIdByMid = async (mid) => { lookups.push(mid); return null }
+  user.searchSongIdByName = async (name, singer) => {
+    assert.equal(name, 'same title')
+    assert.equal(singer, 'same artist')
+    return fix
   }
-  const result = await user.removeSongFromPlaylist('12', mids)
-  assert.equal(result.removedCount, 100)
-  assert.equal(result.failedCount, 1)
-  assert.deepEqual(Array.from(result.confirmedIds), mids.slice(0, 100))
-  assert.deepEqual(Array.from(result.failedMids), ['101'])
-  assert.equal(calls, 2)
-  const entry = readFileSync(new URL('../../src/components/OnlineList/index.tsx', import.meta.url), 'utf8')
-  const branch = entry.slice(entry.indexOf("} else if (listId.startsWith('tx__'))"), entry.indexOf("} else if (listId.startsWith('kg__'))"))
-  assert.match(branch, /result\.confirmedIds\.forEach\(removeTxLikedSong\)/)
-  assert.match(branch, /result\.failedCount/)
-})
-
-test('QQ never silently adds a different recording found by title search', async () => {
-  const { user, calls } = pendingPlaylistWrite(harness())
-  user.getSongIdByMid = async () => null
-  user.searchSongIdByName = async () => ({ songmid: 'different-mid', songId: 200 })
-  await assert.rejects(user.addSongToPlaylist('12', ['missing-mid'], 0, {
+  user.sendSignedRequest = async (body) => {
+    writes.push(JSON.parse(JSON.stringify(body)))
+    return writeReply(0, 'AddSonglist').body
+  }
+  const result = await user.addSongToPlaylist('12', ['missing-mid'], 0, {
     'missing-mid': { name: 'same title', singer: 'same artist' },
-  }), /没有有效的歌曲/)
-  assert.deepEqual(calls, [])
+  })
+  assert.deepEqual(lookups, ['missing-mid', 'missing-mid'])
+  assert.deepEqual(writes[0].req_0.param.v_songInfo, [{ songId: 200, songType: 0 }])
+  assert.deepEqual(JSON.parse(JSON.stringify(result.fixedSongs)), [{ oldMid: 'missing-mid', fix }])
 })
 
 for (const [action, method] of [['add', 'AddSonglist'], ['remove', 'DelSonglist']]) {
@@ -1337,7 +1360,7 @@ for (const like of [true, false]) {
       requests.push(req_0.method)
       assert.equal(req_0.param.dirId, 201)
       assert.equal(req_0.param.tid, 12)
-      assert.equal(req_0.param.v_songInfo[0].songType, 13)
+      assert.equal(req_0.param.v_songInfo[0].songType, 0)
       return { code: 0, req_0: { code: 0, data: { retCode: 0, ...(like && { result: { dirId: 201 } }) } } }
     }
     assert.equal(await user.likeSong('200', like), true)

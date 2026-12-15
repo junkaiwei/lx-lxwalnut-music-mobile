@@ -18,11 +18,13 @@ let fallback: QQSessionSnapshot = { cookie: '', version: 0, accountVersion: 0 }
 export const captureQQSession = (): QQSessionSnapshot => {
   if (session) return session.observe()
   const cookie = normalizeQQCookie(settingState.setting['common.tx_cookie'])
-  if (fallback.cookie !== cookie)
+  const loginSource = cookie ? settingState.setting['common.tx_cookie_source'] || undefined : undefined
+  if (fallback.cookie !== cookie || fallback.loginSource !== loginSource)
     fallback = {
       cookie,
       version: fallback.version + 1,
       accountVersion: fallback.accountVersion + 1,
+      ...(loginSource ? { loginSource } : {}),
     }
   return fallback
 }

@@ -225,10 +225,10 @@ export const checkPlatformAccount = (platform: PlatformAccountId): Promise<void>
 }
 
 let writingQQCookie = false
-const writeQQCookie = (cookie: string) => {
+const writeQQCookie = (cookie: string, source = settingState.setting['common.tx_cookie_source']) => {
   writingQQCookie = true
   try {
-    updateSetting({ 'common.tx_cookie': normalizeQQCookie(cookie) })
+    updateSetting({ 'common.tx_cookie': normalizeQQCookie(cookie), 'common.tx_cookie_source': cookie ? source : '' })
     settingActions.flushSetting()
   } finally {
     writingQQCookie = false
@@ -237,6 +237,7 @@ const writeQQCookie = (cookie: string) => {
 
 const qqAccount = createQQSession<PlatformAccountProfile>({
   getCookie: () => settingState.setting['common.tx_cookie'],
+  getLoginSource: () => settingState.setting['common.tx_cookie_source'] || undefined,
   writeCookie: writeQQCookie,
   async verify(cookie, mode) {
     const profile = await txUser.getUserInfo(cookie, mode)
@@ -273,7 +274,7 @@ const registerQQAccount = () => {
   bindQQSession(qqAccount)
   let version = qqAccount.observe().version
   global.state_event.on('configUpdated', (keys: Array<keyof LX.AppSetting>) => {
-    if (!keys.includes('common.tx_cookie')) return
+    if (!keys.includes('common.tx_cookie') && !keys.includes('common.tx_cookie_source')) return
     const next = qqAccount.observe()
     if (next.version === version) return
     version = next.version
@@ -282,8 +283,8 @@ const registerQQAccount = () => {
     emitUpdate()
     void checkQQAccount('cookie')
   })
-  global.app_event.on('tx-cookie-set', (cookie: string) => {
-    writeQQCookie(cookie)
+  global.app_event.on('tx-cookie-set', (cookie: string, source?: 'web' | 'native') => {
+    writeQQCookie(cookie, source ?? '')
     void checkQQAccount('cookie')
   })
   AppState.addEventListener('change', (state) => {

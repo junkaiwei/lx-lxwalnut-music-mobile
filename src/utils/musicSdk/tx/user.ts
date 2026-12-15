@@ -50,13 +50,20 @@ const pickSongCount = (source: any): number => {
   }
   return 0
 }
-const buildAuthComm = (cookie: string, base: Record<string, unknown> = {}) => {
+const buildAuthComm = (
+  cookie: string,
+  base: Record<string, unknown> = {},
+  loginSource?: ReturnType<typeof captureQQSession>['loginSource']
+) => {
   const credential = parseQQCookieCredential(cookie)
   const comm: Record<string, unknown> = { ct: 24, cv: 1800, ...base }
   if (credential) {
     comm.qq = String(credential.musicid)
     comm.authst = credential.musickey
-    comm.tmeLoginType = credential.legacyLoginType
+    const source = loginSource ?? credential.loginSource
+    comm.tmeLoginType = source === 'native'
+      ? credential.legacyLoginType
+      : credential.cookieLoginType ?? 0
   }
   return comm
 }
@@ -447,46 +454,45 @@ export default {
   },
 
   async resolvePlaylistWriteTracks(
+    method: PlaylistWriteMethod,
     songMids: string[],
     snapshot: ReturnType<typeof captureQQSession>,
     songMeta?: Record<string, { name: string; singer: string }>
   ) {
+    const adding = method === 'AddSonglist'
+    const resolve = async (value: string): Promise<WriteTrack | undefined> => {
+      const mid = value.trim()
+      if (!mid) return
+      if (!isCurrentQQAccount(snapshot)) throw new QQAuthenticationError()
+      if (/^\d+$/.test(mid)) {
+        const songId = positiveWireId(mid)
+        return songId ? { mid, songId } : undefined
+      }
+
+      let songId = positiveWireId(await this.getSongIdByMid(mid))
+      if (!songId && adding) {
+        await new Promise((resolve) => setTimeout(resolve, 600))
+        if (!isCurrentQQAccount(snapshot)) throw new QQAuthenticationError()
+        songId = positiveWireId(await this.getSongIdByMid(mid))
+      }
+      if (songId) return { mid, songId }
+      const meta = adding ? songMeta?.[mid] : undefined
+      if (!meta?.name) return
+      if (!isCurrentQQAccount(snapshot)) throw new QQAuthenticationError()
+      const fix = await this.searchSongIdByName(meta.name, meta.singer)
+      songId = positiveWireId(fix?.songId)
+      if (fix && songId) return { mid, songId, fix }
+    }
+
+    const resolved = adding ? await Promise.all(songMids.map(resolve)) : []
+    if (!adding) for (const mid of songMids) resolved.push(await resolve(mid))
     const tracks: WriteTrack[] = []
     const failedMids: string[] = []
-    const seen = new Set<number>()
-    const candidates: Array<{ oldMid: string; fix: TxSearchFixInfo }> = []
-    const resolvedMids = new Set<string>()
-    for (const value of songMids) {
-      const mid = value.trim()
-      if (mid && resolvedMids.has(mid)) continue
-      if (mid) resolvedMids.add(mid)
-      if (!isCurrentQQAccount(snapshot)) throw new QQAuthenticationError()
-      let songId: number | undefined
-      let fix: TxSearchFixInfo | undefined
-      if (/^\d+$/.test(mid)) {
-        songId = positiveWireId(mid)
-      } else if (mid) {
-        songId = positiveWireId(await this.getSongIdByMid(mid))
-        const meta = songMeta?.[mid]
-        if (!songId && meta?.name) {
-          const candidate = await this.searchSongIdByName(meta.name, meta.singer)
-          if (candidate?.songmid === mid) {
-            songId = positiveWireId(candidate.songId)
-            fix = candidate
-          } else if (candidate) {
-            // A title/artist match can be another recording; it is a suggestion, not a write target.
-            candidates.push({ oldMid: mid, fix: candidate })
-          }
-        }
-      }
-      if (!songId) {
-        failedMids.push(mid)
-      } else if (!seen.has(songId)) {
-        seen.add(songId)
-        tracks.push({ mid, songId, fix })
-      }
-    }
-    return { tracks, failedMids, candidates }
+    resolved.forEach((track, index) => {
+      if (track) tracks.push(track)
+      else failedMids.push(songMids[index].trim())
+    })
+    return { tracks, failedMids }
   },
 
   async writePlaylistTracks(
@@ -508,7 +514,8 @@ export default {
     songMids: string[],
     songMeta?: Record<string, { name: string; singer: string }>
   ) {
-    const { tracks, failedMids, candidates } = await this.resolvePlaylistWriteTracks(
+    const { tracks, failedMids } = await this.resolvePlaylistWriteTracks(
+      method,
       songMids,
       snapshot,
       songMeta
@@ -517,74 +524,65 @@ export default {
     const label = adding ? '添加歌曲' : '删除歌曲'
     if (!tracks.length) throw new Error(adding ? '没有有效的歌曲可以添加' : '没有有效的歌曲可以删除')
 
-    let confirmed = 0
-    const confirmedIds: string[] = []
-    const fixedSongs: Array<{ oldMid: string; fix: TxSearchFixInfo }> = []
-    for (let offset = 0; offset < tracks.length; offset += 100) {
-      if (!isCurrentQQAccount(snapshot)) throw new QQAuthenticationError()
-      const batch = tracks.slice(offset, offset + 100)
-      const isLikedPlaylist = target.dirId === 201
-      const payload = {
-        comm: adding
-          ? { ct: 11, cv: 14090008, v: 14090008, chid: '10003505', tmeAppID: 'qqmusic' }
-          : { ct: 24, cv: 1800 },
-        req_0: {
-          module: 'music.musicasset.PlaylistDetailWrite',
-          method,
-          param: {
-            ...target,
-            bFmtUtf8: true,
-            // Do not enable the proposed read→write type mapping before real-account verification.
-            v_songInfo: batch.map(({ songId }) => ({ songId, songType: 13 })),
-          },
+    if (!isCurrentQQAccount(snapshot)) throw new QQAuthenticationError()
+    const isLikedPlaylist = target.dirId === 201
+    const payload = {
+      comm: adding
+        ? { ct: 11, cv: 14090008, v: 14090008, chid: '10003505', tmeAppID: 'qqmusic' }
+        : { ct: 24, cv: 1800 },
+      req_0: {
+        module: 'music.musicasset.PlaylistDetailWrite',
+        method,
+        param: {
+          ...target,
+          bFmtUtf8: true,
+          v_songInfo: tracks.map(({ songId }) => ({ songId, songType: 0 })),
         },
-      }
-
-      let failure: Error | undefined
-      try {
-        const body = await this.sendSignedRequest(payload, snapshot)
-        const reply = body?.req_0
-        const data = reply?.data
-        const retCode = data?.retCode
-        const errorCodes = [body?.code, reply?.code, retCode]
-        const errorIndex = errorCodes.findIndex((code) => code != null && code !== 0)
-        const explicitError = errorCodes[errorIndex]
-        if (errorIndex !== -1) {
-          const safeCode = (code: unknown) => typeof code === 'number' && Number.isSafeInteger(code) ? code : '-'
-          txLog.warn(
-            `playlist_write_rejected method=${method} target=${isLikedPlaylist ? 'liked' : 'playlist'} layer=${['outer', 'inner', 'retCode'][errorIndex]} outer=${safeCode(body?.code)} inner=${safeCode(reply?.code)} retCode=${safeCode(retCode)}`
-          )
-          failure = explicitError === 1000 || explicitError === 1001
-            ? new QQAuthenticationError()
-            : new Error(`${label}失败，错误码: ${explicitError}`)
-        } else if (
-          errorCodes.some((code) => code !== 0) ||
-          (adding && positiveWireId(data?.result?.dirId) !== target.dirId)
-        ) {
-          failure = new Error(`${label}结果未确认；未自动重试`)
-        }
-      } catch (error) {
-        failure = error instanceof QQAuthenticationError
-          ? error
-          : new Error(`${label}结果未确认；未自动重试`)
-      }
-      if (!isCurrentQQAccount(snapshot)) throw new QQAuthenticationError()
-      if (failure) {
-        txLog.warn(`playlist_write_failed method=${method} submitted=${batch.length} confirmed=${confirmed}`)
-        if (!confirmed) throw failure
-        failedMids.push(...tracks.slice(offset).map((track) => track.mid))
-        break
-      }
-
-      confirmed += batch.length
-      confirmedIds.push(...batch.map(({ songId }) => String(songId)))
-      for (const track of batch) {
-        rememberQQTrackId(track.mid, track.songId)
-        if (track.fix) fixedSongs.push({ oldMid: track.mid, fix: track.fix })
-      }
-      playlistRequests.invalidate('tx', snapshot.accountVersion)
+      },
     }
-    return { confirmed, confirmedIds, failedMids, fixedSongs, candidates }
+
+    let failure: Error | undefined
+    try {
+      const body = await this.sendSignedRequest(payload, snapshot)
+      const reply = body?.req_0
+      const data = reply?.data
+      const retCode = data?.retCode
+      const errorCodes = [body?.code, reply?.code, retCode]
+      const errorIndex = errorCodes.findIndex((code) => code != null && code !== 0)
+      const explicitError = errorCodes[errorIndex]
+      if (errorIndex !== -1) {
+        const safeCode = (code: unknown) => typeof code === 'number' && Number.isSafeInteger(code) ? code : '-'
+        txLog.warn(
+          `playlist_write_rejected method=${method} target=${isLikedPlaylist ? 'liked' : 'playlist'} layer=${['outer', 'inner', 'retCode'][errorIndex]} outer=${safeCode(body?.code)} inner=${safeCode(reply?.code)} retCode=${safeCode(retCode)}`
+        )
+        failure = explicitError === 1000 || explicitError === 1001
+          ? new QQAuthenticationError()
+          : new Error(`${label}失败，错误码: ${explicitError}`)
+      } else if (
+        errorCodes.some((code) => code !== 0) ||
+        (adding && positiveWireId(data?.result?.dirId) !== target.dirId)
+      ) {
+        failure = new Error(`${label}结果未确认；未自动重试`)
+      }
+    } catch (error) {
+      failure = error instanceof QQAuthenticationError
+        ? error
+        : new Error(`${label}结果未确认；未自动重试`)
+    }
+    if (!isCurrentQQAccount(snapshot)) throw new QQAuthenticationError()
+    if (failure) {
+      txLog.warn(`playlist_write_failed method=${method} submitted=${tracks.length} confirmed=0`)
+      throw failure
+    }
+
+    for (const track of tracks) rememberQQTrackId(track.fix?.songmid ?? track.mid, track.songId)
+    playlistRequests.invalidate('tx', snapshot.accountVersion)
+    return {
+      confirmed: tracks.length,
+      confirmedIds: tracks.map(({ songId }) => String(songId)),
+      failedMids,
+      fixedSongs: tracks.flatMap(({ mid, fix }) => fix ? [{ oldMid: mid, fix }] : []),
+    }
   },
 
   async addSongToPlaylist(
@@ -602,7 +600,6 @@ export default {
       failedCount: result.failedMids.length,
       failedMids: result.failedMids,
       fixedSongs: result.fixedSongs,
-      candidates: result.candidates,
     }
   },
 
@@ -693,7 +690,7 @@ export default {
       captureQQSession(),
       readOnly,
       async (cookie, requestedSession) => {
-        const signedPayload = { ...payload, comm: buildAuthComm(cookie, payload?.comm || {}) }
+        const signedPayload = { ...payload, comm: buildAuthComm(cookie, payload?.comm || {}, requestedSession.loginSource) }
         const sign = await zzcSign(JSON.stringify(signedPayload))
         if (!isCurrentQQSession(requestedSession)) throw new QQAuthenticationError()
         return receiveQQJson(

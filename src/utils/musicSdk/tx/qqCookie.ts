@@ -79,6 +79,7 @@ export const readQQCookie = (raw: string) => {
     identityConflict,
     loginType,
     legacyLoginType: legacyType ?? 0,
+    cookieLoginType: explicitType,
     musicid,
     musickey,
     webRefresh: !identityConflict && kind === 'qq' && hasQQWebTokens && /^\d+$/.test(musicid),
