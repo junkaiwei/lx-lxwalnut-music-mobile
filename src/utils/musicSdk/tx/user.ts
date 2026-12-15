@@ -44,14 +44,13 @@ const pickSongCount = (source: any): number => {
   }
   return 0
 }
-const buildAuthComm = (cookie: string, base: Record<string, unknown> = {}, readOnly = false) => {
+const buildAuthComm = (cookie: string, base: Record<string, unknown> = {}) => {
   const credential = parseQQCookieCredential(cookie)
   const comm: Record<string, unknown> = { ct: 24, cv: 1800, ...base }
   if (credential) {
     comm.qq = String(credential.musicid)
     comm.authst = credential.musickey
-    // Only library reads use the legacy type; writes keep the original credential type.
-    comm.tmeLoginType = readOnly ? Number(credential.get('login_type') || 0) : credential.loginType
+    comm.tmeLoginType = credential.legacyLoginType
   }
   return comm
 }
@@ -87,9 +86,10 @@ export default {
 
     if (musickey) {
       const native = kind === 'phone'
+      // Upstream vip_login_base uses type 1 for MusicKey verification.
       const device = native ? createQQDevice() : undefined
       const comm = device
-        ? buildQQComm(device, await getQQQimei(device), { musicid, musickey, loginType })
+        ? buildQQComm(device, await getQQQimei(device), { musicid, musickey, loginType: 1 })
         : { ...buildAuthComm(cookie), uin: musicid, cv: 0, format: 'json', tmeLoginType: loginType }
       const payload = {
         comm,
@@ -724,10 +724,7 @@ export default {
       captureQQSession(),
       readOnly,
       async (cookie, requestedSession) => {
-        const signedPayload = {
-          ...payload,
-          comm: buildAuthComm(cookie, payload?.comm || {}, readOnly),
-        }
+        const signedPayload = { ...payload, comm: buildAuthComm(cookie, payload?.comm || {}) }
         const sign = await zzcSign(JSON.stringify(signedPayload))
         if (!isCurrentQQSession(requestedSession)) throw new QQAuthenticationError()
         return receiveQQJson(

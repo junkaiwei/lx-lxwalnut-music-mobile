@@ -334,7 +334,7 @@ test('web renewal uses the verified QQ request format and merges sparse or 72-ho
   })
   const id = '90071992547409931234'
   const original =
-    payload(id) + '; tmeLoginType=7; misc=x=y&z=1; psrf_musickey_expiresAt=1700002000'
+    payload(id) + '; login_type=1; tmeLoginType=7; misc=x=y&z=1; psrf_musickey_expiresAt=1700002000'
   const result = await requestQQCredentialRenewal(original)
   const { comm, req_0: request } = JSON.parse(bodySent)
   assert.match(bodySent, new RegExp(`"uin":${id},`))
@@ -351,6 +351,8 @@ test('web renewal uses the verified QQ request format and merges sparse or 72-ho
   assert.equal(result.result, 'ok')
   const merged = parseQQCookieCredential(result.cookie)
   assert.equal(merged.musickey, 'fake-new')
+  assert.equal(merged.legacyLoginType, 1)
+  assert.equal(merged.loginType, 7)
   assert.equal(merged.get('qm_keyst'), 'fake-new')
   assert.equal(merged.get('psrf_qqrefresh_token'), 'fake-new-refresh==&x=1')
   assert.equal(merged.get('psrf_qqaccess_token'), 'fake-access')
@@ -473,6 +475,139 @@ test('web identity accepts only an authenticated self-profile response, not an e
   await assert.rejects(user.getUserInfo(cookie), QQAuthenticationError)
 })
 
+test('phone identity uses the upstream fixed type for vip_login_base', async () => {
+  const cookie =
+    'uin=12345; qm_keyst=fake-key; refresh_key=fake-refresh; login_type=0; tmeLoginType=2'
+  const requests = []
+  const { default: user } = load('src/utils/musicSdk/tx/user.ts', {
+    '@/core/platformPlaylistRequests': playlistRequestModule,
+    '../../request': {},
+    './utils/crypto': { zzcSign: async () => 'fake-sign' },
+    '@/utils/log': {},
+    '@/utils/accountInfo': { extractAccountInfo: () => ({ name: 'Phone', avatar: '' }) },
+    './login': {
+      createQQDevice: () => ({}),
+      getQQQimei: async () => ({}),
+      buildQQComm: (_device, _qimei, credential) => ({ tmeLoginType: credential.loginType }),
+    },
+    './qqCookie': txCookieModule,
+    './qqSessionAccess': { hasQQAuthenticationRejection: () => false },
+    './qqAuthRequest': {
+      postQQAuth: async (sentCookie, wire) => {
+        assert.equal(sentCookie, cookie)
+        requests.push(JSON.parse(wire))
+        return { statusCode: 200, body: { code: 0, req_0: { code: 0, data: { uin: '12345' } } } }
+      },
+    },
+    './musicSearch': {},
+  })
+  assert.equal((await user.getUserInfo(cookie)).uin, '12345')
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].req_0.method, 'vip_login_base')
+  assert.equal(requests[0].comm.tmeLoginType, 1)
+})
+
+test('phone renewal uses the upstream legacy field with a fallback to 2', async () => {
+  const requests = []
+  let returnedType
+  const { requestQQCredentialRenewal } = load('src/utils/musicSdk/tx/login.ts', {
+    'node-forge': require('node-forge'),
+    './utils/crypto': { zzcSign: async () => 'fake-sign' },
+    '@/utils/request': {
+      httpFetch: () => ({
+        promise: Promise.resolve({ body: { data: { q16: 'fake16', q36: 'fake36' } } }),
+      }),
+    },
+    '@/utils/log': { log: {}, devLog() {} },
+    './qqCookie': txCookieModule,
+    './qqAuthRequest': {
+      postQQAuth: async (_cookie, wire) => {
+        requests.push(JSON.parse(wire))
+        return {
+          statusCode: 200,
+          body: {
+            code: 0,
+            req_0: { code: 0, data: { musickey: 'fake-renewed', loginType: returnedType } },
+          },
+        }
+      },
+    },
+  })
+  for (const [typeFields, replyType, savedType] of [
+    ['login_type=1; tmeLoginType=7', undefined, 1],
+    ['login_type=0; tmeLoginType=7', undefined, 2],
+    ['tmeLoginType=7', 3, 3],
+  ]) {
+    returnedType = replyType
+    const cookie = 'uin=12345; qm_keyst=fake-key; refresh_key=fake-refresh; ' + typeFields
+    const renewed = await requestQQCredentialRenewal(cookie)
+    assert.equal(renewed.result, 'ok')
+    const refreshed = parseQQCookieCredential(renewed.cookie)
+    assert.equal(refreshed.legacyLoginType, savedType)
+    assert.equal(refreshed.get('tmeLoginType'), '7')
+  }
+  assert.deepEqual(
+    requests.map(({ comm }) => comm.tmeLoginType),
+    [1, 2, 2]
+  )
+  for (const { req_0: request } of requests) {
+    assert.equal(request.method, 'Login')
+    assert.equal(request.param.loginMode, 2)
+  }
+})
+
+test('signed QQ recommendations use login_type, not the separate web type', async () => {
+  const requests = []
+  const { buildQQComm } = load('src/utils/musicSdk/tx/login.ts', {
+    'node-forge': {},
+    './utils/crypto': {},
+    '@/utils/request': {},
+    '@/utils/log': {},
+    './qqCookie': txCookieModule,
+    './qqAuthRequest': {},
+  })
+  for (const fields of ['login_type=1; tmeLoginType=7', 'tmeLoginType=7']) {
+    const cookie = payload() + '; ' + fields
+    const { default: dailyRec } = load('src/utils/musicSdk/tx/dailyRec.js', {
+      '../../request': {
+        httpFetch: (_, { body, headers }) => {
+          assert.equal(headers.Cookie, cookie)
+          requests.push(body)
+          return {
+            promise: Promise.resolve({
+              statusCode: 200,
+              body: { code: 0, req_0: { code: 0, data: { tracks: [{ mid: 'fake-song' }] } } },
+            }),
+          }
+        },
+      },
+      '@/store/setting/state': { setting: { 'common.tx_cookie': cookie } },
+      '../../index': {},
+      '@/utils/musicSdk/utils': { formatSingerName: () => '' },
+      './qqCookie': txCookieModule,
+      './qqSessionAccess': businessAccess(harness({ original: cookie })),
+      './songList': {},
+      './utils/crypto': { zzcSign: async () => 'fake-sign' },
+      './login': {
+        parseQQCookieCredential,
+        buildQQComm,
+        getQQAuthContext: async () => ({ device: {}, qimei: {} }),
+      },
+      '@/utils/log': {},
+    })
+    assert.equal((await dailyRec.getGuessRecommend()).list.length, 1)
+    // UrlGetVkey uses this same helper directly with the parsed Cookie.
+    assert.equal(
+      buildQQComm({}, {}, parseQQCookieCredential(cookie)).tmeLoginType,
+      fields.startsWith('login_type') ? 1 : 0
+    )
+  }
+  assert.deepEqual(
+    requests.map(({ comm }) => comm.tmeLoginType),
+    [1, 0]
+  )
+})
+
 test('simultaneous foreground no-op never skips startup validation; early failed renewal is retried', async () => {
   const fresh = payload('12345', 'fake-old', NOW)
   let checks = 0
@@ -492,7 +627,7 @@ test('simultaneous foreground no-op never skips startup validation; early failed
   assert.equal(q.calls.length, 2)
 })
 
-test('QQ playlist reads keep the legacy type while likes and unlikes use the credential type', async () => {
+test('QQ signed library reads and writes use the same upstream Cookie field', async () => {
   const cookie = payload('12345', 'fake-key', NOW) + '; login_type=1; tmeLoginType=2'
   const access = businessAccess(harness({ original: cookie }))
   const calls = []
@@ -518,16 +653,19 @@ test('QQ playlist reads keep the legacy type while likes and unlikes use the cre
           case 'CgiGetDiss':
             data = { songlist: [{ id: 42, title: 'Track' }], dirinfo: { songCount: 1 } }
             break
+          case 'CgiGetPlaylistFavInfo':
+            data = { v_list: [], total: 0 }
+            break
+          case 'CgiGetAlbumFavInfo':
+            data = { v_album: [], total: 0 }
+            break
           case 'AddSonglist':
           case 'DelSonglist': {
             const { dirId, tid, v_songInfo } = body.req_0.param
             assert.equal(dirId, 201)
             assert.equal(tid, 99)
             assert.equal(JSON.stringify(v_songInfo), '[{"songId":42,"songType":13}]')
-            data = {
-              retCode: 0,
-              result: body.comm.tmeLoginType === 2 ? { dirId: 201 } : {},
-            }
+            data = { retCode: 0, result: { dirId: 201 } }
             break
           }
           default:
@@ -557,17 +695,21 @@ test('QQ playlist reads keep the legacy type while likes and unlikes use the cre
   })
   const playlists = await user.getUserPlaylists()
   const liked = await user.getFavSongs()
+  await user.getFavPlaylists()
+  await user.getFavAlbums()
   assert.equal(await user.likeSong('42', true), true)
   assert.equal(await user.likeSong('42', false), true)
   assert.deepEqual(calls, [
     ['GetPlaylistByUin', 1],
     ['CgiGetDiss', 1],
+    ['CgiGetPlaylistFavInfo', 1],
+    ['CgiGetAlbumFavInfo', 1],
     ['GetPlaylistByUin', 1],
     ['GetPlaylistByUin', 1],
-    ['AddSonglist', 2],
+    ['AddSonglist', 1],
     ['GetPlaylistByUin', 1],
     ['GetPlaylistByUin', 1],
-    ['DelSonglist', 2],
+    ['DelSonglist', 1],
   ])
   assert.equal(playlists.find((p) => p.isFavorites).name, 'Liked')
   assert.equal(playlists.find((p) => !p.isFavorites).name, 'Created')
@@ -854,6 +996,8 @@ for (const [method, run] of [
   ['DelPlaylist', (user) => user.deletePlaylist(10)],
   ['FavPlaylist', (user) => user.favPlaylist(12, true)],
   ['CancelFavPlaylist', (user) => user.favPlaylist(12, false)],
+  ['FavAlbum', (user) => user.favAlbum(12, true)],
+  ['CancelFavAlbum', (user) => user.favAlbum(12, false)],
   ['AddSonglist', (user) => user.addSongToPlaylist('12', ['200'])],
   ['DelSonglist', (user) => user.removeSongFromPlaylist('12', ['200'])],
 ]) {
@@ -863,7 +1007,7 @@ for (const [method, run] of [
     const { user, sent, reply, calls } = pendingPlaylistWrite(q)
     const result = run(user)
     const body = await sent.promise
-    assert.equal(body.comm.tmeLoginType, 2)
+    assert.equal(body.comm.tmeLoginType, 1)
     assert.equal((await q.run('hourly')).rotated, true)
     assert.equal(q.observe().accountVersion, original.accountVersion)
     reply.resolve(writeReply(0, method))

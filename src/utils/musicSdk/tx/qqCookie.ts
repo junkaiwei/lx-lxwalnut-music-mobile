@@ -64,6 +64,7 @@ export const readQQCookie = (raw: string) => {
   return {
     kind,
     loginType,
+    legacyLoginType: Number(get('login_type') || 0),
     musicid,
     musickey,
     webRefresh: kind === 'qq' && webRefresh && /^\d+$/.test(musicid),

@@ -17,6 +17,7 @@ interface QQCredential {
   musicid: string
   musickey: string
   loginType?: number
+  legacyLoginType?: number
   encryptUin?: string
   refreshKey?: string
 }
@@ -159,7 +160,7 @@ export const buildQQComm = (
   qq: credential.musicid ? String(credential.musicid) : undefined,
   authst: credential.musickey || undefined,
   tmeAppID: 'qqmusic',
-  tmeLoginType: credential.loginType,
+  tmeLoginType: credential.legacyLoginType ?? credential.loginType,
   QIMEI: qimei.q16,
   QIMEI36: qimei.q36,
   OpenUDID: device.openUdid,
@@ -327,7 +328,17 @@ export const qqCredentialToCookie = (credential: QQCredential) => {
 export const requestQQCredentialRenewal = async (cookie: string): Promise<QQRenewal> => {
   const credential = parseQQCookieCredential(cookie)
   if (!credential) return { result: 'unknown' }
-  const { musicid, musickey, refreshKey, encryptUin, loginType, kind, webRefresh, get } = credential
+  const {
+    musicid,
+    musickey,
+    refreshKey,
+    encryptUin,
+    loginType,
+    legacyLoginType,
+    kind,
+    webRefresh,
+    get,
+  } = credential
   if (!webRefresh && (kind !== 'phone' || !refreshKey)) return { result: 'unknown' }
   if (!/^\d+$/.test(musicid)) return { result: 'unknown' }
   const decimalId = musicid.replace(/^0+(?=\d)/, '')
@@ -377,7 +388,7 @@ export const requestQQCredentialRenewal = async (cookie: string): Promise<QQRene
         refresh_key: refreshKey,
         loginMode: 2,
       },
-      { tmeLoginType: loginType || 2, qq: musicid, authst: musickey },
+      { tmeLoginType: legacyLoginType || 2, qq: musicid, authst: musickey },
       true,
       cookie,
       decimalId
@@ -410,7 +421,10 @@ export const requestQQCredentialRenewal = async (cookie: string): Promise<QQRene
           psrf_qqopenid: nonEmpty(data.openid),
           psrf_qqunionid: nonEmpty(data.unionid),
         }
-      : { refresh_key: nonEmpty(data.refresh_key) }),
+      : {
+          refresh_key: nonEmpty(data.refresh_key),
+          login_type: String(Number(data.loginType || legacyLoginType || 2) || 0),
+        }),
   })
   return { result: 'ok', cookie: updated }
 }
