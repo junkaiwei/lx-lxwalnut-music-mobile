@@ -5,11 +5,9 @@ import {
   useMemo,
   useRef,
   useState,
-  useSyncExternalStore,
   type MutableRefObject,
 } from 'react'
 import {
-  AppState,
   FlatList,
   RefreshControl,
   StyleSheet,
@@ -36,12 +34,6 @@ import { scaleSizeH, scaleSizeW } from '@/utils/pixelRatio'
 import { useSurface, useTheme } from '@/store/theme/hook'
 import { setTempList, setActiveList } from '@/core/list'
 import { updateSetting } from '@/core/common'
-import {
-  getDailyRecommendation,
-  getQQDailyCandidatesSnapshot,
-  getRecommendationDayKey,
-  subscribeQQDailyCandidates,
-} from '@/core/dailyRecommendation'
 import { recommendStreamListId, startRecommendStream } from '@/core/recommendStream'
 import { getActiveNavId, registerListLocator } from '@/core/listLocator'
 import { clearPlayedList } from '@/core/player/playedList'
@@ -73,8 +65,9 @@ import {
   fetchWyStylizedSongs,
   hasContent,
   invalidate,
+  isLoaded,
   loadForFirstFrame,
-  qqDailyCard,
+  loadedMarkOf,
   saveFeed,
   visibleFeedSources,
   type AlbumCard,
@@ -297,31 +290,21 @@ const HomePage = ({ onOpenBoards, onOpenAlbum, onOpenArtist, onOpenMv }: Props) 
     if (!snapshot || snapshot.source !== src) return null
     return (snapshot.loginMark ?? '') === currentLoginMark(src) ? snapshot : null
   }
-  const [rawFeed, setFeed] = useState<HomeFeedSnapshot>(() => {
+  const [feed, setFeed] = useState<HomeFeedSnapshot>(() => {
     const visible = visibleFeedSources()
     const initial = visible.some((item) => item.id === storedSource)
       ? storedSource
       : (visible[0]?.id ?? storedSource)
     return weldedFeed(initial) ?? emptyFeed(initial)
   })
-  // Account-sensitive personalized data must never render under a different login.
-  const rawFeedLoginMark = currentLoginMark(rawFeed.source)
-  const qqDaily = useSyncExternalStore(subscribeQQDailyCandidates, getQQDailyCandidatesSnapshot)
-  const feed = useMemo(() => {
-    if ((rawFeed.loginMark ?? '') !== rawFeedLoginMark) return emptyFeed(rawFeed.source)
-    if (rawFeed.source !== 'tx') return rawFeed
-    const featureCards = rawFeed.featureCards.filter((card) => !card.qqDaily)
-    if (qqDaily?.playlistIds.length) featureCards.unshift(qqDailyCard())
-    return { ...rawFeed, featureCards }
-  }, [rawFeed, rawFeedLoginMark, qqDaily])
   const [busy, setBusy] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
   const [loadFailed, setLoadFailed] = useState(false)
-  const [refreshRequest, setRefreshRequest] = useState<{ source: FeedSource; loginMark: string }>()
-  const handledRefreshRef = useRef<typeof refreshRequest>(undefined)
-  const qqDailyRequestRef = useRef(0)
-  const [today, setToday] = useState(getRecommendationDayKey)
+  const [refreshTick, setRefreshTick] = useState(0)
+  const handledTickRef = useRef(0)
 
+  const refreshTickRef = useRef(refreshTick)
+  refreshTickRef.current = refreshTick
   const feedRef = useRef(feed)
   feedRef.current = feed
   const dailySongsRef = useRef<OnlineSong[]>([])
@@ -382,8 +365,6 @@ const HomePage = ({ onOpenBoards, onOpenAlbum, onOpenArtist, onOpenMv }: Props) 
   const safeBottom = useBottomPlayerSafePadding()
   const platformVisibility = useSettingValue('online.platformVisibility')
   const wyCookie = useSettingValue('common.wy_cookie')
-  useSettingValue('common.tx_cookie')
-  useSettingValue('common.kg_cookie')
   const wyPlaylists = useWySubscribedPlaylists()
   const wyUid = useWyUid()
   const sources = useMemo(() => visibleFeedSources(), [platformVisibility])
@@ -396,22 +377,6 @@ const HomePage = ({ onOpenBoards, onOpenAlbum, onOpenArtist, onOpenMv }: Props) 
     if (sources.some((item) => item.id === storedSource)) return storedSource
     return sources[0]?.id ?? storedSource
   }, [sources, storedSource])
-  const loginMark = currentLoginMark(source)
-  const activeHomeRef = useRef({ source, loginMark })
-  activeHomeRef.current = { source, loginMark }
-  useEffect(() => {
-    const refreshDay = () => setToday(getRecommendationDayKey())
-    const state = AppState.addEventListener('change', (next) => {
-      if (next === 'active') refreshDay()
-    })
-    const timer = setInterval(refreshDay, 60_000)
-    return () => {
-      qqDailyRequestRef.current += 1
-      state.remove()
-      clearInterval(timer)
-    }
-  }, [])
-
   const setSource = useCallback((id: FeedSource) => {
     updateSetting({ 'common.homeFeedSource': id })
   }, [])
@@ -438,23 +403,28 @@ const HomePage = ({ onOpenBoards, onOpenAlbum, onOpenArtist, onOpenMv }: Props) 
           setFeed(fromDisk)
       }
       if (!mounted) return
-      const force =
-        refreshRequest?.source === source &&
-        refreshRequest.loginMark === loginMark &&
-        refreshRequest !== handledRefreshRef.current
-      if (force) handledRefreshRef.current = refreshRequest
+      /*
+        One background refresh per source per launch. While it runs the page keeps showing
+        the welded content; only the blocks whose content really changed are swapped in.
+      */
+      if (
+        refreshTick === handledTickRef.current &&
+        isLoaded(source) &&
+        loadedMarkOf(source) === currentLoginMark(source)
+      )
+        return
       const tokenAtStart = dailyTokenRef.current
       setBusy(true)
       try {
-        const data = await fetchFeed(source, force)
-        if (!mounted || (data.loginMark ?? '') !== currentLoginMark(source)) return
+        const data = await fetchFeed(source)
+        if (!mounted) return
         if (!hasContent(data)) {
           setLoadFailed(true)
           return
         }
 
         setLoadFailed(false)
-        const stored = data
+        const stored = saveFeed(data)
         const overrides =
           dailyTokenRef.current !== tokenAtStart && userCardsRef.current.size
             ? userCardsRef.current
@@ -477,32 +447,30 @@ const HomePage = ({ onOpenBoards, onOpenAlbum, onOpenArtist, onOpenMv }: Props) 
         if (!hasContent(cachedFeed(source) ?? emptyFeed(source)))
           toast(e?.message ?? t('home_load_failed'))
       } finally {
-        if (mounted) setBusy(false)
+        if (mounted) {
+          setBusy(false)
+          handledTickRef.current = refreshTick
+        }
       }
     })()
     return () => {
       mounted = false
     }
-  }, [source, loginMark, refreshRequest, today])
+  }, [source, refreshTick])
 
   useEffect(() => {
+    handledTickRef.current = refreshTickRef.current
     setLoadFailed(false)
-    qqDailyRequestRef.current += 1
-    dailySongsRef.current = []
-    userCardsRef.current.clear()
-    setDetail(null)
-    setOpenPlaylist(null)
-    setBoardDetail(null)
     /*
       Platform switch: show that platform's welded snapshot immediately. The feed of the
       platform being left is never blanked, and an empty feed is only used when this
       platform has no snapshot at all (first launch).
     */
     setFeed((prev) => {
-      if (prev.source === source && (prev.loginMark ?? '') === loginMark && hasContent(prev)) return prev
+      if (prev.source === source && hasContent(prev)) return prev
       return weldedFeed(source) ?? emptyFeed(source)
     })
-  }, [source, loginMark])
+  }, [source])
 
   useEffect(() => {
     if (!refreshing) return
@@ -523,13 +491,13 @@ const HomePage = ({ onOpenBoards, onOpenAlbum, onOpenArtist, onOpenMv }: Props) 
 
   const handleRefresh = useCallback(() => {
     setRefreshing(true)
-    setRefreshRequest({ source, loginMark })
-  }, [source, loginMark])
+    setRefreshTick((v) => v + 1)
+  }, [])
 
   const handleRetryLoad = useCallback(() => {
     setLoadFailed(false)
-    setRefreshRequest({ source, loginMark })
-  }, [source, loginMark])
+    setRefreshTick((v) => v + 1)
+  }, [])
 
   useEffect(() => {
     void loadStylizedSelection().then((saved) => {
@@ -709,7 +677,7 @@ const HomePage = ({ onOpenBoards, onOpenAlbum, onOpenArtist, onOpenMv }: Props) 
     (id: FeedSource, label: string) => {
       invalidate(id)
       if (id !== source) setSource(id)
-      setRefreshRequest({ source: id, loginMark: currentLoginMark(id) })
+      setRefreshTick((v) => v + 1)
       toast(t('home_refreshing_recommend', { label }))
     },
     [setSource, source, t]
@@ -761,48 +729,6 @@ const HomePage = ({ onOpenBoards, onOpenAlbum, onOpenArtist, onOpenMv }: Props) 
       }
     },
     [feed.source, handleStartHeartbeat, t]
-  )
-
-  const handleQQDaily = useCallback(
-    async (card: FeatureCard, play: boolean, scrollInfo: LX.Music.MusicInfoOnline | null = null) => {
-      if (!getQQDailyCandidatesSnapshot()?.playlistIds.length) return
-      const request = ++qqDailyRequestRef.current
-      const initial = activeHomeRef.current
-      const listId = homeCardListId('tx', card.id)
-      const isCurrent = () =>
-        request === qqDailyRequestRef.current &&
-        activeHomeRef.current.source === 'tx' &&
-        activeHomeRef.current.loginMark === initial.loginMark &&
-        currentLoginMark('tx') === initial.loginMark
-      if (!play) openCardDetail(listId, { title: card.label, subtitle: '', songs: [] }, scrollInfo)
-      try {
-        const { songs } = await getDailyRecommendation('tx')
-        if (!isCurrent()) return
-        if (!songs.length) {
-          toast(t('no_content_available'))
-          return
-        }
-        if (play) {
-          await playCardSongs({ ...card, songs })
-          return
-        }
-        const next = {
-          title: card.label,
-          subtitle: t('home_card_subtitle', { num: songs.length }),
-          songs,
-          cover: songs.find((song) => song.meta?.picUrl)?.meta.picUrl ?? undefined,
-        }
-        const slot = songlistState.listDetailInfo
-        if (slot.id === listId) {
-          slot.total = songs.length
-          slot.list = songs
-        }
-        setDetail((prev) => (prev?.id === listId ? { id: listId, ...next } : prev))
-      } catch (error: any) {
-        if (isCurrent()) toast(t('load_failed_colon', { message: error?.message ?? error }))
-      }
-    },
-    [openCardDetail, playCardSongs, t]
   )
 
   const openBoard = useCallback(
@@ -922,11 +848,7 @@ const HomePage = ({ onOpenBoards, onOpenAlbum, onOpenArtist, onOpenMv }: Props) 
     const targets = new Map<string, (musicInfo: LX.Music.MusicInfo) => void>()
     for (const card of feed.featureCards) {
       if (card.stream) continue
-      if (card.qqDaily) {
-        targets.set(homeCardListId('tx', card.id), (musicInfo) =>
-          void handleQQDaily(card, false, musicInfo as LX.Music.MusicInfoOnline)
-        )
-      } else if (card.playlist) {
+      if (card.playlist) {
         const info = card.playlist
         targets.set(String(`${info.source ?? feed.source}__${info.id}`), (musicInfo) =>
           openPlaylistTarget(info, musicInfo as LX.Music.MusicInfoOnline)
@@ -974,7 +896,7 @@ const HomePage = ({ onOpenBoards, onOpenAlbum, onOpenArtist, onOpenMv }: Props) 
     return () => {
       unregisterAll.forEach((unregister) => unregister())
     }
-  }, [feed, sections, handleQQDaily, openBoard, openCardDetail, openPlaylistTarget, scrollToSection, t])
+  }, [feed, sections, openBoard, openCardDetail, openPlaylistTarget, scrollToSection, t])
 
   const renderSongSmall = useCallback(
     (songs: OnlineSong[], section: SongSectionKey) =>
@@ -1054,10 +976,6 @@ const HomePage = ({ onOpenBoards, onOpenAlbum, onOpenArtist, onOpenMv }: Props) 
         })
       }
       const onCardPress = () => {
-        if (card.qqDaily) {
-          void handleQQDaily(card, false)
-          return
-        }
         if (isDaily) {
           openCard()
           return
@@ -1076,7 +994,7 @@ const HomePage = ({ onOpenBoards, onOpenAlbum, onOpenArtist, onOpenMv }: Props) 
         }
         openCard()
       }
-      const onPlayPress = () => void (card.qqDaily ? handleQQDaily(card, true) : playCardSongs(card))
+      const onPlayPress = () => void playCardSongs(card)
       const iconName = card.playlist ? 'chevron-right' : 'play'
       const roamLabel =
         card.stream === 'wyRoam'
@@ -1220,7 +1138,6 @@ const HomePage = ({ onOpenBoards, onOpenAlbum, onOpenArtist, onOpenMv }: Props) 
       feed.source,
       handleOpenRoam,
       handleOpenStylized,
-      handleQQDaily,
       handleStartHeartbeat,
       openCardDetail,
       openPlaylistTarget,
@@ -1744,12 +1661,7 @@ const HomePage = ({ onOpenBoards, onOpenAlbum, onOpenArtist, onOpenMv }: Props) 
         </SlideInFromRight>
       ) : null}
       {detail ? (
-        <SlideInFromRight
-          onClosed={() => {
-            qqDailyRequestRef.current += 1
-            setDetail(null)
-          }}
-        >
+        <SlideInFromRight onClosed={() => setDetail(null)}>
           {(close) => (
             <SonglistDetail
               info={cardDetailInfo}

@@ -6,12 +6,7 @@ import { httpFetch } from '../../request'
 import { stringMd5 } from 'react-native-quick-md5'
 import { formatPlayTime } from '../../index'
 import { getBatchMusicQualityInfo } from './quality_detail'
-import {
-  signAndroidParams,
-  getDeviceInfo,
-  getRecommendationDeviceInfo,
-  buildHeaders,
-} from './utils/shared'
+import { signAndroidParams, getDeviceInfo, buildHeaders } from './utils/shared'
 import settingState from '@/store/setting/state'
 import { markCookieExpired } from '@/utils/hooks/useCookieGuard'
 
@@ -121,9 +116,8 @@ export default {
   async getRecommendSongs(retryNum = 0) {
     if (retryNum > 2) return Promise.reject(new Error('try max num'))
 
-    const cookie = settingState.setting['common.kg_cookie']
     try {
-      const device = getRecommendationDeviceInfo()
+      const device = getDeviceInfo()
 
       const clienttime = Math.floor(Date.now() / 1000)
       const paramsMap = {
@@ -148,13 +142,14 @@ export default {
           dfid: device.dfid,
           mid: device.mid,
           clienttime: String(clienttime),
-          Cookie: cookie || `mid=${device.mid}`,
+          Cookie: settingState.setting['common.kg_cookie'] || `mid=${device.mid}`,
         },
         params: { ...paramsMap, signature: sig },
       }).promise
 
       if (body?.status !== 1 && body?.error_code !== 0) {
-        if (cookie && cookie === settingState.setting['common.kg_cookie'])
+        const cookie = settingState.setting['common.kg_cookie']
+        if (cookie)
           markCookieExpired('kg', stringMd5(cookie), '酷狗 Cookie 已过期或未设置，请前往设置更新')
         throw new Error(`API错误: ${body?.error_code} ${body?.error || ''}`)
       }
@@ -163,8 +158,7 @@ export default {
 
       return transformSongList(songs)
     } catch (e) {
-      if (retryNum < 2 && cookie === settingState.setting['common.kg_cookie'])
-        return this.getRecommendSongs(retryNum + 1)
+      if (retryNum < 2) return this.getRecommendSongs(retryNum + 1)
       throw e
     }
   },
