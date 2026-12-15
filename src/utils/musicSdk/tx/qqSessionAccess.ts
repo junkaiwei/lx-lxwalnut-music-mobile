@@ -1,5 +1,5 @@
 import settingState from '@/store/setting/state'
-import { normalizeQQCookie, QQAuthenticationError } from './qqCookie'
+import { normalizeQQCookie, QQAuthenticationError, readQQCookie } from './qqCookie'
 import type { QQRefreshResult, QQSessionSnapshot } from './qqSession'
 
 let session:
@@ -53,6 +53,9 @@ export const withQQBusinessAuth = async <Response>(
   rejected: (response: Response) => boolean
 ) => {
   if (!isCurrentQQSession(snapshot)) throw new QQAuthenticationError()
+  if (!readOnly && readQQCookie(snapshot.cookie).identityConflict) {
+    throw new Error('QQ音乐凭证中的账号标识冲突，请重新登录后再写入歌单')
+  }
   const response = await request(snapshot.cookie, snapshot)
   // A refresh rotates the key, not the account that owns the response.
   if (!isCurrentQQAccount(snapshot)) throw new QQAuthenticationError()

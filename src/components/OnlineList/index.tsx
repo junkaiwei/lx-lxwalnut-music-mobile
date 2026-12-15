@@ -1,3 +1,4 @@
+import { resolveQQTrack } from '@/utils/musicSdk/tx/qqTrackIdentity'
 import { commitPlatformTracksWrite } from '@/core/platformPlaylists'
 import userState from '@/store/user/state'
 import { capturePlaylistAccount, isCurrentPlaylistAccount } from '@/core/platformPlaylistSession'
@@ -324,20 +325,27 @@ export default forwardRef<OnlineListType, OnlineListProps>(
         } else if (listId.startsWith('tx__')) {
           const account = capturePlaylistAccount('tx')
           const playlistId = listId.replace('tx__', '')
-          const songMids = musicInfos.map((m) => m.meta.songId || m.id)
+          const songMids = musicInfos.map((item) => {
+            const track = resolveQQTrack(item)
+            return track.songId || track.songMid
+          })
           txUserApi
             .removeSongFromPlaylist(playlistId, songMids)
-            .then(() => {
+            .then((result) => {
               const likes = userState.tx_subscribed_playlists.some(
                 (p) => p.dirid === 201 && String(p.tid) === playlistId
               )
               if (
                 !commitPlatformTracksWrite(account, likes, () => {
-                  if (likes) songMids.forEach(removeTxLikedSong)
+                  if (likes) result.confirmedIds.forEach(removeTxLikedSong)
                 })
               )
                 return
-              toast(t('list_edit_action_tip_remove_success'))
+              if (result.failedCount) {
+                toast(`已移除 ${result.removedCount} 首，另有 ${result.failedCount} 首未确认移除`)
+              } else {
+                toast(t('list_edit_action_tip_remove_success'))
+              }
               clearListDetailCache('tx', playlistId)
               global.app_event.playlist_updated({ source: 'tx', listId: playlistId })
               hancelExitSelect()

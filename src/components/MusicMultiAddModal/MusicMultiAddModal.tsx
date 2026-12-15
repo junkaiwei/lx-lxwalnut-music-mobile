@@ -14,6 +14,7 @@ import Button from '@/components/common/Button'
 import { getPlaylistType, savePlaylistType } from '@/utils/data'
 import wyApi from '@/utils/musicSdk/wy/user'
 import txApi from '@/utils/musicSdk/tx/user'
+import { resolveQQTrack } from '@/utils/musicSdk/tx/qqTrackIdentity'
 
 import { addSongsToPlaylist as kgBatchAddSongs } from '@/utils/musicSdk/kg/utils/api'
 import {
@@ -156,21 +157,6 @@ export default forwardRef<MusicMultiAddModalType, MusicMultiAddModalProps>(({ on
         return
       }
 
-      const invalidSongs = selectedList.filter(
-        (m) =>
-          !(m.meta as any).mid &&
-          !(m.meta as any).songmid &&
-          !(m.meta as any).strMediaMid &&
-          !m.meta.songId
-      )
-      if (invalidSongs.length > 0) {
-        log.error(
-          `LIBRARY song_add_failed platform=tx stage=validate count=${invalidSongs.length} reason=invalid_param`
-        )
-        toast(`${invalidSongs.length}首歌曲 mid 为空，无法添加`)
-        return
-      }
-
       const toListId = String(listInfo.id).replace('tx__', '')
       if (!toListId || toListId === String(listInfo.id)) {
         log.error(
@@ -183,16 +169,8 @@ export default forwardRef<MusicMultiAddModalType, MusicMultiAddModalProps>(({ on
       const songMeta: Record<string, { name: string; singer: string }> = {}
       const songMids = selectedList
         .map((m) => {
-          const numericId = (m.meta as any).songId ?? (m.meta as any).id
-          const key =
-            numericId != null && /^\d+$/.test(String(numericId))
-              ? String(numericId)
-              : String(
-                  (m.meta as any).mid ||
-                    (m.meta as any).songmid ||
-                    (m.meta as any).strMediaMid ||
-                    m.meta.songId
-                )
+          const track = resolveQQTrack(m)
+          const key = track.songId || track.songMid
           songMeta[key] = { name: m.name, singer: m.singer }
           return key
         })
@@ -209,14 +187,14 @@ export default forwardRef<MusicMultiAddModalType, MusicMultiAddModalProps>(({ on
           const failedCount = Number(res?.failedCount ?? 0)
           const resolvedCount = Number(res?.resolvedCount ?? songMids.length)
           const fixedSongs = res?.fixedSongs ?? []
-          const confirmed = failedCount === 0 && fixedSongs.length === 0
+          const confirmedIds: string[] = res.confirmedIds
           if (
             !commitPlatformTracksWrite(account, likes, () => {
-              if (likes && confirmed) songMids.forEach(addTxLikedSong)
+              if (likes) confirmedIds.forEach(addTxLikedSong)
             })
           )
             return
-          if (likes && !confirmed) void refreshPlatformFavoriteSongs(account).catch(() => {})
+          if (likes && failedCount) void refreshPlatformFavoriteSongs(account).catch(() => {})
           clearListDetailCache('tx', toListId)
           global.app_event.playlist_updated({ source: 'tx', listId: toListId })
           let fixedCount = 0
@@ -234,7 +212,7 @@ export default forwardRef<MusicMultiAddModalType, MusicMultiAddModalProps>(({ on
           )
           toast(
             failedCount > 0
-              ? `已添加 ${resolvedCount} 首，${failedCount} 首未能获取歌曲ID被跳过（可重试导入）${fixedCount > 0 ? `，已自动修复 ${fixedCount} 首过期歌曲ID` : ''}`
+              ? `已添加 ${resolvedCount} 首，${failedCount} 首未确认添加${fixedCount > 0 ? `，已自动修复 ${fixedCount} 首过期歌曲ID` : ''}`
               : fixedCount > 0
                 ? `${t('list_edit_action_tip_add_success')}，已自动修复 ${fixedCount} 首过期歌曲ID`
                 : t('list_edit_action_tip_add_success')

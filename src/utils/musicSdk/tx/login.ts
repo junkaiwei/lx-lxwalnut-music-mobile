@@ -2,7 +2,7 @@ import forge from 'node-forge'
 import { zzcSign } from './utils/crypto'
 import { httpFetch } from '@/utils/request'
 import { log, devLog } from '@/utils/log'
-import { mergeQQCookie, parseQQCookieCredential } from './qqCookie'
+import { mergeQQCookie, normalizeQQAccountId, parseQQCookieCredential } from './qqCookie'
 import { postQQAuth } from './qqAuthRequest'
 import type { QQRenewal } from './qqSession'
 export { parseQQCookieCredential } from './qqCookie'
@@ -327,7 +327,7 @@ export const qqCredentialToCookie = (credential: QQCredential) => {
 // or persistence; the session manager verifies that the result still belongs to this account.
 export const requestQQCredentialRenewal = async (cookie: string): Promise<QQRenewal> => {
   const credential = parseQQCookieCredential(cookie)
-  if (!credential) return { result: 'unknown' }
+  if (!credential || credential.identityConflict) return { result: 'unknown' }
   const {
     musicid,
     musickey,
@@ -397,11 +397,21 @@ export const requestQQCredentialRenewal = async (cookie: string): Promise<QQRene
 
   const code = typeof envelope?.code === 'number' ? envelope.code : undefined
   const data = envelope?.data
-  const nextKey: string = typeof data?.musickey === 'string' ? data.musickey : ''
+  const nextKey: string = typeof data?.musickey === 'string' ? data.musickey.trim() : ''
   devLog(
     `ACCOUNT cookie_refresh platform=tx login=${kind} code=${code ?? 'unknown'} cost_ms=${Date.now() - start} result=${code === 0 && nextKey ? 'success' : 'failed'}`
   )
-  if (code !== 0 || !nextKey) return { result: code === 1000 ? 'rejected' : 'unknown' }
+  if (code !== 0 || !nextKey || /[;\u0000-\u001f\u007f]/.test(nextKey) ||
+      /^(?:0|null|undefined|false)$/i.test(nextKey)) {
+    return { result: code === 1000 ? 'rejected' : 'unknown' }
+  }
+  const returnedId = data.str_musicid ?? data.musicid
+  if (returnedId != null && (
+    (typeof returnedId !== 'string' && !Number.isSafeInteger(returnedId)) ||
+    normalizeQQAccountId(String(returnedId).trim()) !== decimalId
+  )) return { result: 'unknown' }
+  if (webRefresh && typeof data.openid === 'string' && data.openid &&
+      data.openid !== get('psrf_qqopenid')) return { result: 'unknown' }
 
   const createdAt = Number(data.musickeyCreateTime) || Math.floor(Date.now() / 1000)
   const validFor = Number(data.keyExpiresIn)

@@ -37,6 +37,7 @@ import { navigations } from '@/navigation'
 
 import wyApi from '@/utils/musicSdk/wy/user'
 import txApi from '@/utils/musicSdk/tx/user'
+import { getQQLikedSongKey, normalizeQQSongId, rememberQQTrackId, resolveQQTrack } from '@/utils/musicSdk/tx/qqTrackIdentity'
 import { log } from '@/utils/log'
 import { addSongToPlaylist, removeSongsFromPlaylist } from '@/utils/musicSdk/kg/utils/api'
 
@@ -449,27 +450,20 @@ export const handleTxLikeMusic = async (musicInfo: LX.Music.MusicInfoOnline) => 
     return
   }
 
-  const rawSongMid =
-    (musicInfo.meta as any).songmid || (musicInfo.meta as any).strMediaMid || musicInfo.id
-  const songMid =
-    typeof rawSongMid === 'string' && rawSongMid.startsWith('tx_')
-      ? rawSongMid.slice(3)
-      : rawSongMid
-  const songId = (musicInfo.meta as any).id ?? musicInfo.meta.songId
-
-  const isNumericId = songId && /^\d+$/.test(String(songId))
-
-  const likeKey = isNumericId ? String(songId) : songMid
-
-  const songIdentifier = isNumericId ? String(songId) : songMid
-
+  const track = resolveQQTrack(musicInfo)
   const account = capturePlaylistAccount('tx')
   try {
     if (!canToggleLike(account)) return
+    const likeKey = getQQLikedSongKey(musicInfo) || normalizeQQSongId(
+      track.songMid && await txApi.getSongIdByMid(track.songMid)
+    )
+    if (!isCurrentPlaylistAccount(account)) return
+    if (!likeKey) throw new Error('无法确认这首歌的 QQ 音乐 ID')
     const like = !userState.tx_liked_song_ids.has(likeKey)
-    await txApi.likeSong(songIdentifier, like)
+    await txApi.likeSong(likeKey, like)
     if (
       commitPlatformWrite(account, 'likes', () => {
+        rememberQQTrackId(track.songMid, likeKey)
         if (like) addTxLikedSong(likeKey)
         else removeTxLikedSong(likeKey)
       })

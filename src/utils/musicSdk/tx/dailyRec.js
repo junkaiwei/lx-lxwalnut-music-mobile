@@ -127,6 +127,7 @@ const transformSong = (item, index) => {
       interval: item.interval != null ? formatPlayTime(item.interval) : '',
       meta: {
         songId: item.mid,
+        songType: item.songType ?? item.songtype ?? item.type,
         albumName,
         albumId: albumMid,
         picUrl: img,

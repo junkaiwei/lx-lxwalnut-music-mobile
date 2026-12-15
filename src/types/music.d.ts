@@ -93,6 +93,7 @@ declare namespace LX {
       strMediaMid: string
       songmid?: string
       id?: number
+      songType?: number | string
       albumMid?: string
       vid?: string
     }

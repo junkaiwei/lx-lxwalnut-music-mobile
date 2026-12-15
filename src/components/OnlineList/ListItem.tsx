@@ -173,14 +173,7 @@ export default memo(
     const isPlaying = playingId === item.id
     const isSelected = selected
     const isWyLiked = useIsWyLiked(meta.songId ?? item.id)
-    const txSongId = meta.id
-    const isNumericId = txSongId && /^\d+$/.test(String(txSongId))
-    const txSongMid = isNumericId
-      ? String(txSongId)
-      : meta.songmid ||
-        meta.strMediaMid ||
-        (typeof item.id === 'string' && item.id.startsWith('tx_') ? item.id.slice(3) : item.id)
-    const isTxLiked = useIsTxLiked(txSongMid)
+    const isTxLiked = useIsTxLiked(item)
     const isKgLiked = useIsKgLiked(meta.hash || meta.songId || item.id)
 
     const moreButtonRef = useRef<TouchableOpacity>(null)

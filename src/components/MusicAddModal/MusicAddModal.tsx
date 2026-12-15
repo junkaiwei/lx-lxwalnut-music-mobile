@@ -9,6 +9,7 @@ import List from './List'
 import Button from '@/components/common/Button'
 import wyApi from '@/utils/musicSdk/wy/user'
 import txApi from '@/utils/musicSdk/tx/user'
+import { resolveQQTrack } from '@/utils/musicSdk/tx/qqTrackIdentity'
 import {
   addSongToPlaylist as addKgSongToPlaylist,
   removeSongsFromPlaylist as removeKgSongsFromPlaylist,
@@ -197,11 +198,8 @@ export default forwardRef<MusicAddModalType, MusicAddModalProps>(({ onAdded }, r
         return
       }
 
-      const txNumericId = musicInfo.meta.songId ?? (musicInfo.meta as any).id
-      const songMid =
-        txNumericId != null && /^\d+$/.test(String(txNumericId))
-          ? String(txNumericId)
-          : musicInfo.meta.mid || musicInfo.meta.songId
+      const track = resolveQQTrack(musicInfo)
+      const songMid = track.songId || track.songMid
       if (!songMid) {
         log.error('LIBRARY song_add_failed platform=tx stage=validate reason=invalid_param')
         toast('歌曲 mid 为空，无法添加')
@@ -217,16 +215,15 @@ export default forwardRef<MusicAddModalType, MusicAddModalProps>(({ onAdded }, r
         return
       }
 
-      const likeKey = String(songMid)
       const targetLikes = listInfo.dirid === 201
       if (isMove) {
         const sourcePlaylistId = fromListId.replace('tx__', '')
         txApi
           .addSongToPlaylist(toListId, [String(songMid)])
-          .then(() => {
+          .then((result) => {
             if (
               !commitPlatformTracksWrite(account, targetLikes, () => {
-                if (targetLikes) addTxLikedSong(likeKey)
+                if (targetLikes) result.confirmedIds.forEach(addTxLikedSong)
               })
             )
               return
@@ -234,13 +231,14 @@ export default forwardRef<MusicAddModalType, MusicAddModalProps>(({ onAdded }, r
             global.app_event.playlist_updated({ source: 'tx', listId: toListId })
             return txApi.removeSongFromPlaylist(sourcePlaylistId, [String(songMid)])
           })
-          .then(() => {
+          .then((result) => {
+            if (!result) return
             const likes = userState.tx_subscribed_playlists.some(
               (p) => p.dirid === 201 && String(p.tid) === sourcePlaylistId
             )
             if (
               !commitPlatformTracksWrite(account, likes, () => {
-                if (likes) removeTxLikedSong(likeKey)
+                if (likes) result.confirmedIds.forEach(removeTxLikedSong)
               })
             )
               return
@@ -259,10 +257,10 @@ export default forwardRef<MusicAddModalType, MusicAddModalProps>(({ onAdded }, r
       } else {
         txApi
           .addSongToPlaylist(toListId, [String(songMid)])
-          .then(() => {
+          .then((result) => {
             if (
               !commitPlatformTracksWrite(account, targetLikes, () => {
-                if (targetLikes) addTxLikedSong(likeKey)
+                if (targetLikes) result.confirmedIds.forEach(addTxLikedSong)
               })
             )
               return
