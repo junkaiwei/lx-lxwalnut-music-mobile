@@ -908,14 +908,10 @@ test('QQ signed library reads and writes use the same upstream Cookie field', as
     ['CgiGetAlbumFavInfo', 1],
     ['GetPlaylistByUin', 1],
     ['GetPlaylistByUin', 1],
-    ['CgiGetDiss', 1],
     ['AddSonglist', 1],
-    ['CgiGetDiss', 1],
     ['GetPlaylistByUin', 1],
     ['GetPlaylistByUin', 1],
-    ['CgiGetDiss', 1],
     ['DelSonglist', 1],
-    ['CgiGetDiss', 1],
   ])
   assert.equal(playlists.find((p) => p.isFavorites).name, 'Liked')
   assert.equal(playlists.find((p) => !p.isFavorites).name, 'Created')
@@ -1277,9 +1273,7 @@ test('QQ partial remove exposes only confirmed numeric IDs to the actual list UI
   let calls = 0
   const mids = Array.from({ length: 101 }, (_, i) => String(i + 1))
   user.sendSignedRequest = async ({ req_0 }) => {
-    if (req_0.method === 'CgiGetDiss') {
-      return favoriteReadReply(calls === 0 ? mids : ['101'], req_0.param)
-    }
+    assert.equal(req_0.method, 'DelSonglist')
     return writeReply(calls++ === 0 ? 0 : 80092).body
   }
   const result = await user.removeSongFromPlaylist('12', mids)
@@ -1335,111 +1329,60 @@ test('QQ cannot confirm deletion from an incomplete remote page after the respon
   assert.equal(attempts, 1)
 })
 
-function favoriteReadReply(ids, { song_begin, song_num }) {
-  return { code: 0, req_0: { code: 0, data: {
-    dirinfo: { dirid: 201, songnum: ids.length },
-    songlist: ids.slice(song_begin, song_begin + song_num).map(id => ({ id })),
-  } } }
-}
-
 for (const like of [true, false]) {
-  test(`QQ favorite ${like ? 'add' : 'remove'} requires readback from the owned directory 201`, async () => {
+  test(`QQ favorite ${like ? 'add' : 'remove'} accepts an explicit reply without reading the song list`, async () => {
     const { user } = pendingPlaylistWrite(harness())
     user.getUserPlaylists = async () => [{ id: '12', tid: 12, dirid: 201 }]
-    let remoteLiked = !like
-    let writes = 0
-    let reads = 0
+    const requests = []
+    user.getPlaylistDetail = async () => { throw new Error('unexpected playlist read') }
     user.sendSignedRequest = async ({ req_0 }) => {
-      if (req_0.method === 'CgiGetDiss') {
-        assert.equal(req_0.param.dirid, 201)
-        reads++
-        return favoriteReadReply(remoteLiked ? ['200'] : [], req_0.param)
-      }
-      assert.equal(req_0.method, like ? 'AddSonglist' : 'DelSonglist')
+      requests.push(req_0.method)
       assert.equal(req_0.param.dirId, 201)
       assert.equal(req_0.param.tid, 12)
       assert.equal(req_0.param.v_songInfo[0].songType, 13)
-      writes++
-      remoteLiked = like
-      return { code: 0, req_0: { code: 0, data: { retCode: 0, result: { dirId: 201 } } } }
+      return { code: 0, req_0: { code: 0, data: { retCode: 0, ...(like && { result: { dirId: 201 } }) } } }
     }
     assert.equal(await user.likeSong('200', like), true)
-    assert.equal(writes, 1)
-    assert.equal(reads, 2)
-    assert.equal(await user.likeSong('200', like), true)
-    assert.equal(writes, 1)
-    assert.equal(reads, 3)
+    assert.deepEqual(requests, [like ? 'AddSonglist' : 'DelSonglist'])
   })
 }
 
-test('QQ favorite does not report accepted reply as success if the remote state is unchanged', async () => {
-  const { user } = pendingPlaylistWrite(harness())
-  user.getUserPlaylists = async () => [{ id: '12', tid: 12, dirid: 201 }]
-  let writes = 0
-  user.sendSignedRequest = async ({ req_0 }) => {
-    if (req_0.method === 'CgiGetDiss') return favoriteReadReply([], req_0.param)
-    writes++
-    return { code: 0, req_0: { code: 0, data: { retCode: 0, result: { dirId: 201 } } } }
-  }
-  await assert.rejects(user.likeSong('200', true), /结果未确认/)
-  assert.equal(writes, 1)
-})
-
 for (const [outer, inner, business] of [[80105, 0, 0], [0, 80105, 0], [0, 0, 80105]]) {
-  test(`QQ favorite explicit rejection ${outer}/${inner}/${business} is not hidden or retried`, async () => {
+  test(`QQ favorite explicit rejection ${outer}/${inner}/${business} neither reads back nor retries`, async () => {
     const { user } = pendingPlaylistWrite(harness())
     user.getUserPlaylists = async () => [{ id: '12', tid: 12, dirid: 201 }]
-    let writes = 0
-    let reads = 0
+    const requests = []
     user.sendSignedRequest = async ({ req_0 }) => {
-      if (req_0.method === 'CgiGetDiss') {
-        reads++
-        return favoriteReadReply([], req_0.param)
-      }
-      writes++
+      requests.push(req_0.method)
       return { code: outer, req_0: { code: inner, data: { retCode: business } } }
     }
     await assert.rejects(user.likeSong('200', true), /错误码: 80105/)
-    assert.equal(writes, 1)
-    assert.equal(reads, 1)
+    assert.deepEqual(requests, ['AddSonglist'])
   })
 }
 
-test('QQ unlike confirms absence across all pages of a long favorite list', async () => {
-  const { user } = pendingPlaylistWrite(harness())
-  user.getUserPlaylists = async () => [{ id: '12', tid: 12, dirid: 201 }]
-  const original = Array.from({ length: 1002 }, (_, i) => String(i + 1))
-  let ids = original
-  let writes = 0
-  const offsets = []
-  user.sendSignedRequest = async ({ req_0 }) => {
-    if (req_0.method === 'CgiGetDiss') {
-      offsets.push(req_0.param.song_begin)
-      return favoriteReadReply(ids, req_0.param)
-    }
-    assert.equal(req_0.method, 'DelSonglist')
-    writes++
-    ids = original.filter(id => id !== '1002')
-    return writeReply(0, 'DelSonglist').body
+for (const like of [true, false]) {
+  for (const mode of ['timeout', 'missing outer code', 'missing node code', 'missing retCode', 'empty response', ...(like ? ['wrong directory'] : [])]) {
+    test(`QQ favorite ${like ? 'add' : 'remove'} rejects ${mode} without reading back or retrying`, async () => {
+      const { user } = pendingPlaylistWrite(harness())
+      user.getUserPlaylists = async () => [{ id: '12', tid: 12, dirid: 201 }]
+      const requests = []
+      user.sendSignedRequest = async ({ req_0 }) => {
+        requests.push(req_0.method)
+        if (mode === 'timeout') throw new Error('timeout')
+        if (mode === 'empty response') return undefined
+        const data = { retCode: 0, result: { dirId: mode === 'wrong directory' ? 20 : 201 } }
+        if (mode === 'missing retCode') delete data.retCode
+        return {
+          ...(mode !== 'missing outer code' && { code: 0 }),
+          req_0: { ...(mode !== 'missing node code' && { code: 0 }), data },
+        }
+      }
+      await assert.rejects(user.likeSong('200', like), /结果未确认/)
+      assert.deepEqual(requests, [like ? 'AddSonglist' : 'DelSonglist'])
+    })
   }
-  assert.equal(await user.likeSong('1002', false), true)
-  assert.equal(writes, 1)
-  assert.deepEqual(offsets, [0, 100, 200, 300, 400, 500, 600, 700, 800, 900, 1000, 0, 100, 200, 300, 400, 500, 600, 700, 800, 900, 1000])
-})
-
-test('QQ unlike never trusts a success response with missing favorite rows', async () => {
-  const { user } = pendingPlaylistWrite(harness())
-  user.getUserPlaylists = async () => [{ id: '12', tid: 12, dirid: 201 }]
-  let writes = 0
-  user.sendSignedRequest = async ({ req_0 }) => {
-    if (req_0.method === 'CgiGetDiss') return { code: 0, req_0: { code: 0, data: { dirinfo: { dirid: 201, songnum: 0 } } } }
-    assert.equal(req_0.method, 'DelSonglist')
-    writes++
-    return writeReply(0, 'DelSonglist').body
-  }
-  await assert.rejects(user.likeSong('200', false), /结果未确认/)
-  assert.equal(writes, 1)
-})
+}
 
 test('reply to QQ playlist creation is discarded after switching away and back', async () => {
   const q = harness()
