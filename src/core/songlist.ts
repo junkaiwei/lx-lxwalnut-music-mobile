@@ -8,6 +8,7 @@ import songlistActions from '@/store/songlist/action'
 import { deduplicationList, toNewMusicInfo } from '@/utils'
 import musicSdk from '@/utils/musicSdk'
 import { logListHead } from '@/utils/debugLog'
+import userState from '@/store/user/state'
 
 interface DetailPageCache {
   data: ListDetailInfo
@@ -390,4 +391,19 @@ export const notifyPlaylistDetailChanged = (data: {
   // Both post-write readers and a concurrent pull-to-refresh can join this fresh generation.
   getDetailCache(data.source, data.listId, true)
   global.app_event.playlist_updated(data)
+}
+
+export const updatePlaylistDetailAfterWrite = (
+  data: Parameters<typeof notifyPlaylistDetailChanged>[0],
+  isLikes: boolean
+) => {
+  if (!isLikes) return notifyPlaylistDetailChanged(data)
+  clearListDetailCache(data.source, data.listId)
+  if (data.source === 'kg') {
+    const id = normalizeListDetailId('kg', data.listId)
+    const favorite = userState.kg_subscribed_playlists.find((row) =>
+      row.isFavorites && !row.isCollected && String(row.listid) === id
+    )
+    if (favorite && String(favorite.id) !== id) clearListDetailCache('kg', String(favorite.id))
+  }
 }

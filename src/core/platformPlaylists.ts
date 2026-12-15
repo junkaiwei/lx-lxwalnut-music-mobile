@@ -1,4 +1,10 @@
 import {
+  addKgLikedSong,
+  addTxLikedSong,
+  addWyLikedSong,
+  removeKgLikedSong,
+  removeTxLikedSong,
+  removeWyLikedSong,
   setKgLikedSongs,
   setKgSubscribedPlaylists,
   setTxLikedSongs,
@@ -41,6 +47,17 @@ export const playlistPlatformName = {
 } as const
 
 const platforms: PlaylistPlatform[] = ['wy', 'tx', 'kg']
+type LikesDelta = { ids: Array<string | number>; liked: boolean }
+type InitialLikes = { version: number; changes: Map<string, boolean>; task?: Promise<void> }
+const initialLikes = new Map<PlaylistPlatform, InitialLikes>()
+const getInitialLikes = (account: PlaylistAccount): InitialLikes => {
+  const current = initialLikes.get(account.source)
+  if (current?.version === account.version) return current
+  const next = { version: account.version, changes: new Map<string, boolean>() }
+  initialLikes.set(account.source, next)
+  return next
+}
+
 const loaded = new Map<PlaylistPlatform, Map<PlaylistRead, number>>()
 const isLoaded = (account: PlaylistAccount, read: PlaylistRead) =>
   read === 'qq-created'
@@ -82,6 +99,7 @@ export const observePlatformPlaylistAccounts = () => {
       versions.set(source, version)
       playlistRequests.invalidate(source, previous)
       loaded.delete(source)
+      initialLikes.delete(source)
       resetPlatformPlaylistDetail(source)
       switch (source) {
         case 'wy':
@@ -216,6 +234,26 @@ export const arePlatformPlaylistsReady = (account: PlaylistAccount, createdOnly 
       : isLoaded(account, 'playlists')
   )
 
+export const isOwnFavoriteList = (account: PlaylistAccount, listId?: string) => {
+  if (!listId?.startsWith(`${account.source}__`) || !arePlatformPlaylistsReady(account)) return false
+  const id = listId.slice(account.source.length + 2)
+  switch (account.source) {
+    case 'wy':
+      return userState.wy_subscribed_playlists.some((p) =>
+        String(p.id) === id && String(p.userId) === String(userState.wy_uid) &&
+        !p.subscribed && Number(p.specialType) === 5
+      )
+    case 'tx':
+      return userState.tx_subscribed_playlists.some((p) =>
+        p.id.replace(/^tx__/, '') === id && Number(p.dirid) === 201 && !p.isCollected
+      )
+    case 'kg':
+      return userState.kg_subscribed_playlists.some((p) =>
+        (String(p.id) === id || String(p.listid) === id) && p.isFavorites && !p.isCollected
+      )
+  }
+}
+
 export const ensurePlatformPlaylists = (
   source: PlaylistPlatform,
   createdOnly = false,
@@ -228,8 +266,11 @@ export const ensurePlatformPlaylists = (
 }
 
 export const refreshPlatformFavoriteSongs = (account: PlaylistAccount, ensureIdentity = false) => {
+  if (!isCurrentPlaylistAccount(account)) return Promise.resolve()
   const { source, version } = account
-  return playlistRequests.refresh(
+  const initial = !isLoaded(account, 'likes') ? getInitialLikes(account) : undefined
+  if (initial?.task) return initial.task
+  const task = playlistRequests.refresh(
     source,
     version,
     () => isCurrentPlaylistAccount(account),
@@ -284,16 +325,36 @@ export const refreshPlatformFavoriteSongs = (account: PlaylistAccount, ensureIde
       return { ids, fileIds: favorite && { accountVersion: version, listId: String(favorite.id), ids: files } }
     },
     (result) => {
-      markLoaded(account, 'likes')
-      const setLikes = { wy: setWyLikedSongs, tx: setTxLikedSongs, kg: setKgLikedSongs }[source]
-      if (Array.isArray(result)) setLikes(result)
-      else {
-        userState.kg_liked_files = result.fileIds ?? null
-        setLikes(result.ids)
+      const list = Array.isArray(result) ? result : result.ids
+      const files = Array.isArray(result) ? undefined : result.fileIds
+      let ids = list
+      if (initial?.changes.size) {
+        const merged = new Set(list)
+        for (const [id, liked] of initial.changes) {
+          if (liked) merged.add(id)
+          else {
+            merged.delete(id)
+            const fileId = files?.ids.get(id.toLowerCase())
+            if (fileId && files) {
+              for (const [key, current] of files.ids) {
+                if (current === fileId) files.ids.delete(key)
+              }
+            }
+          }
+        }
+        ids = [...merged]
       }
+      if (initialLikes.get(source) === initial) initialLikes.delete(source)
+      markLoaded(account, 'likes')
+      if (source === 'kg') userState.kg_liked_files = files ?? null
+      const setLikes = { wy: setWyLikedSongs, tx: setTxLikedSongs, kg: setKgLikedSongs }[source]
+      setLikes(ids)
     },
     'likes'
   )
+  if (!initial) return task
+  initial.task = task.finally(() => { initial.task = undefined })
+  return initial.task
 }
 
 export const refreshPlatformAlbums = (
@@ -384,6 +445,7 @@ export const commitPlatformWrite = (
 ) => {
   if (!isCurrentPlaylistAccount(account)) return false
   for (const key of Array.isArray(read) ? read : [read]) {
+    if (key === 'likes') initialLikes.delete(account.source)
     playlistRequests.invalidate(account.source, account.version, key)
     if (account.source === 'tx' && key === 'playlists') {
       playlistRequests.invalidate('tx', account.version, 'qq-created')
@@ -397,25 +459,48 @@ export const commitPlatformWrite = (
 export const commitPlaylistWrite = (account: PlaylistAccount, apply?: () => void) =>
   commitPlatformWrite(account, 'playlists', apply)
 
+const applyLikedSongs = (account: PlaylistAccount, { ids, liked }: LikesDelta) => {
+  const initial = isLoaded(account, 'likes') ? undefined : getInitialLikes(account)
+  if (!initial) playlistRequests.invalidate(account.source, account.version, 'likes')
+  const apply = {
+    wy: liked ? addWyLikedSong : removeWyLikedSong,
+    tx: liked ? addTxLikedSong : removeTxLikedSong,
+    kg: liked ? addKgLikedSong : removeKgLikedSong,
+  }[account.source]
+  for (const id of ids) {
+    const key = String(id)
+    if (!key) continue
+    initial?.changes.set(key, liked)
+    apply(key)
+  }
+}
+
+export const commitPlatformLikeWrite = (
+  account: PlaylistAccount,
+  ids: LikesDelta['ids'],
+  liked: boolean,
+  apply?: () => void
+) => {
+  if (!isCurrentPlaylistAccount(account)) return false
+  applyLikedSongs(account, { ids, liked })
+  apply?.()
+  return true
+}
+
 export const commitPlatformTracksWrite = (
   account: PlaylistAccount,
   isLikes: boolean,
   apply?: () => void,
-  { reloadMissingLikes = true, likesStateIncomplete = false } = {}
-) => {
-  const committed = commitPlatformWrite(
-    account,
-    isLikes ? ['playlists', 'likes'] : 'playlists',
-    () => {
-      if (isLikes && likesStateIncomplete) loaded.get(account.source)?.delete('likes')
-      apply?.()
-    }
-  )
-  // Adding directly to the likes playlist does not require the previous likes to be loaded.
-  if (committed && isLikes && reloadMissingLikes && !arePlatformLikesReady(account))
-    void ensurePlatformLikes(account).catch(() => {})
-  return committed
-}
+  { likes, likesStateIncomplete = false }: { likes?: LikesDelta; likesStateIncomplete?: boolean } = {}
+) => commitPlatformWrite(
+  account,
+  isLikes && likesStateIncomplete ? ['playlists', 'likes'] : 'playlists',
+  () => {
+    if (isLikes && likesStateIncomplete) loaded.get(account.source)?.delete('likes')
+    if (isLikes && likes?.ids.length) applyLikedSongs(account, likes)
+    apply?.()
+  }
+)
 
 export const removePlatformPlaylistFromStore = (
   source: PlaylistPlatform,

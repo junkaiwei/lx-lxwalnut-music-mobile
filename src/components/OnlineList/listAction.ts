@@ -1,7 +1,7 @@
 import {
   arePlatformLikesReady,
-  arePlatformPlaylistsReady,
-  commitPlatformWrite,
+  isOwnFavoriteList,
+  commitPlatformLikeWrite,
   ensurePlatformLikes,
 } from '@/core/platformPlaylists'
 import {
@@ -26,14 +26,6 @@ import musicDetailApi from '@/utils/musicSdk/wy/musicDetail'
 import wyArtist from '@/utils/musicSdk/wy/artist'
 import userState from '@/store/user/state'
 import { weapi } from '@/utils/musicSdk/wy/utils/crypto.js'
-import {
-  addWyLikedSong,
-  removeWyLikedSong,
-  addTxLikedSong,
-  removeTxLikedSong,
-  addKgLikedSong,
-  removeKgLikedSong,
-} from '@/store/user/action.ts'
 import { navigations } from '@/navigation'
 
 import wyApi from '@/utils/musicSdk/wy/user'
@@ -401,26 +393,6 @@ export const handleShowArtistDetail = async (
   }
 }
 
-const isOwnFavoriteList = (account: PlaylistAccount, listId?: string) => {
-  if (!listId?.startsWith(`${account.source}__`) || !arePlatformPlaylistsReady(account)) return false
-  const id = listId.slice(account.source.length + 2)
-  switch (account.source) {
-    case 'wy':
-      return userState.wy_subscribed_playlists.some((p) =>
-        String(p.id) === id && String(p.userId) === String(userState.wy_uid) &&
-        !p.subscribed && Number(p.specialType) === 5
-      )
-    case 'tx':
-      return userState.tx_subscribed_playlists.some((p) =>
-        p.id.replace(/^tx__/, '') === id && Number(p.dirid) === 201 && !p.isCollected
-      )
-    case 'kg':
-      return userState.kg_subscribed_playlists.some((p) =>
-        String(p.id) === id && p.isFavorites && !p.isCollected
-      )
-  }
-}
-
 const pendingHearts = new Set<string>()
 const withPendingHeart = async (
   account: PlaylistAccount,
@@ -458,10 +430,7 @@ export const handleLikeMusic = async (musicInfo: LX.Music.MusicInfoOnline, listI
       const like = !unlike && !userState.wy_liked_song_ids.has(String(songId))
       await wyApi.likeSong(songId, like, account)
       if (
-        commitPlatformWrite(account, 'likes', () => {
-          if (like) addWyLikedSong(songId)
-          else removeWyLikedSong(songId)
-        })
+        commitPlatformLikeWrite(account, [songId], like)
       ) {
         toast(global.i18n.t(like ? 'like_success' : 'unlike_success'))
         return unlike
@@ -499,10 +468,8 @@ export const handleTxLikeMusic = async (musicInfo: LX.Music.MusicInfoOnline, lis
       const like = !unlike && !userState.tx_liked_song_ids.has(likeKey)
       await txApi.likeSong(likeKey, like)
       if (
-        commitPlatformWrite(account, 'likes', () => {
+        commitPlatformLikeWrite(account, [likeKey], like, () => {
           rememberQQTrackId(track.songMid, likeKey)
-          if (like) addTxLikedSong(likeKey)
-          else removeTxLikedSong(likeKey)
         })
       ) {
         toast(global.i18n.t(like ? 'like_success' : 'unlike_success'))
@@ -555,7 +522,7 @@ export const handleKgLikeMusic = async (musicInfo: LX.Music.MusicInfoOnline, lis
         const result = await addSongToPlaylist(currentCookie, favoritesPlaylist.listid, songInfo)
         if (!isCurrentPlaylistAccount(account)) return
         if (result.success) {
-          if (commitPlatformWrite(account, 'likes', () => addKgLikedSong(likeKey)))
+          if (commitPlatformLikeWrite(account, [likeKey], true))
             toast(global.i18n.t('like_success'))
         } else {
           toast(global.i18n.t('op_failed_with_message', { message: result.message }))
@@ -596,7 +563,7 @@ export const handleKgLikeMusic = async (musicInfo: LX.Music.MusicInfoOnline, lis
           ])
           if (!isCurrentPlaylistAccount(account)) return
           if (removeResult.success) {
-            if (commitPlatformWrite(account, 'likes', () => removeKgLikedSong(likeKey))) {
+            if (commitPlatformLikeWrite(account, [likeKey], false)) {
               toast(global.i18n.t('unlike_success'))
               return unlike
             }

@@ -134,6 +134,7 @@ export default memo(
     playingId,
     listId,
     onLike,
+    likedInFavorites = false,
     showCover = true,
     hideMenu = false,
     hideLike = false,
@@ -156,6 +157,7 @@ export default memo(
     playingId?: string | null
     listId?: string
     onLike?: (item: LX.Music.MusicInfoOnline) => void
+    likedInFavorites?: boolean
     showCover?: boolean
     hideMenu?: boolean
     hideLike?: boolean
@@ -193,7 +195,7 @@ export default memo(
     }
 
     const showLikeButton = item.source === 'wy' || item.source === 'tx' || item.source === 'kg'
-    const isLiked =
+    const isLiked = likedInFavorites || (
       item.source === 'wy'
         ? isWyLiked
         : item.source === 'tx'
@@ -201,6 +203,7 @@ export default memo(
           : item.source === 'kg'
             ? isKgLiked
             : false
+    )
 
     const handleLike = () => {
       if (onLike) return onLike(item)
@@ -334,6 +337,7 @@ export default memo(
       prevProps.showSource === nextProps.showSource &&
       prevProps.listId === nextProps.listId &&
       prevProps.onLike === nextProps.onLike &&
+      prevProps.likedInFavorites === nextProps.likedInFavorites &&
       prevProps.playingId === nextProps.playingId &&
       prevProps.hideMenu === nextProps.hideMenu &&
       prevProps.hideLike === nextProps.hideLike &&

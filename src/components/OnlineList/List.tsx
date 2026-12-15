@@ -66,6 +66,7 @@ export interface ListProps {
   playingId?: string | null
   listId?: string
   onLike?: (item: LX.Music.MusicInfoOnline) => void
+  favoriteRowsSource?: 'wy' | 'tx' | 'kg'
   /** Playlist identity, used for long-press locating only (`listId` may be a UI sentinel
    *  such as `search` / `album`) */
   locateListId?: string
@@ -98,6 +99,7 @@ const List = forwardRef<ListType, ListProps>(
       onRefresh,
       listId,
       onLike,
+      favoriteRowsSource,
       locateListId,
       onLoadMore,
       onPlayList,
@@ -273,6 +275,7 @@ const List = forwardRef<ListType, ListProps>(
           index={index}
           listId={listId}
           onLike={onLike}
+          likedInFavorites={favoriteRowsSource === item.source}
           showSource={showSource}
           onPress={handlePress}
           onLongPress={handleLongPress}

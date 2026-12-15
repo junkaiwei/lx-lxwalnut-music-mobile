@@ -357,7 +357,10 @@ const detailResult = (ids, page = 1, total = ids.length, limit = 30) => ({
 })
 const detailFixture = (read, onUpdated = () => {}) => {
   let version = 1
-  const { getListDetail, getListDetailAll, clearListDetailCache, notifyPlaylistDetailChanged } = load(
+  const {
+    getListDetail, getListDetailAll, clearListDetailCache,
+    notifyPlaylistDetailChanged, updatePlaylistDetailAfterWrite,
+  } = load(
     'src/core/songlist.ts',
     {
       './platformPlaylistSession': {
@@ -366,6 +369,7 @@ const detailFixture = (read, onUpdated = () => {}) => {
       },
       '@/store/songlist/state': {},
       '@/store/songlist/action': {},
+      '@/store/user/state': { kg_subscribed_playlists: [{ id: 'global-kg-id', listid: 12, isFavorites: true }] },
       '@/utils': { deduplicationList: list => list, toNewMusicInfo: value => value },
       '@/utils/musicSdk': Object.fromEntries(['wy', 'tx', 'kg'].map(source => [
         source, { songList: { getListDetail: (id, page) => read(source, id, page) } },
@@ -374,7 +378,7 @@ const detailFixture = (read, onUpdated = () => {}) => {
     },
     { global: { app_event: { playlist_updated: onUpdated } } }
   )
-  return { getListDetail, getListDetailAll, clearListDetailCache, notifyPlaylistDetailChanged, switchAccount: () => { version++ } }
+  return { getListDetail, getListDetailAll, clearListDetailCache, notifyPlaylistDetailChanged, updatePlaylistDetailAfterWrite, switchAccount: () => { version++ } }
 }
 
 test('forced playlist detail refresh requests the current page even when cached', async () => {
@@ -2394,7 +2398,9 @@ test('QQ directory confirmation, not a stale display flag, scopes direct writes 
   sdk.reply.resolve(writeReply(0, 'DelSonglist'))
   const result = await operation
   assert.equal(result.isLikedPlaylist, true)
-  assert.equal(local.commitPlatformTracksWrite(account, result.isLikedPlaylist), true)
+  assert.equal(local.commitPlatformTracksWrite(account, result.isLikedPlaylist, undefined, {
+    likes: { ids: result.confirmedIds, liked: false },
+  }), true)
   lateLikes.resolve({ list: [{ mid: 'stale-like' }], hasMore: false })
   await refreshing
   assert.equal(local.state.tx_liked_song_ids.has('stale-like'), false)
@@ -2532,11 +2538,11 @@ test('a partial QQ/KG likes write preserves confirmed changes and runs no auto l
   })
   const qq = local.capturePlaylistAccount('tx')
   const kg = local.capturePlaylistAccount('kg')
-  assert.equal(local.commitPlatformTracksWrite(qq, true, () => local.addTxLikedSong('42'), {
-    reloadMissingLikes: false,
+  assert.equal(local.commitPlatformTracksWrite(qq, true, undefined, {
+    likes: { ids: ['42'], liked: true },
   }), true)
   assert.equal(local.commitPlatformTracksWrite(kg, true, undefined, {
-    reloadMissingLikes: false,
+    likesStateIncomplete: true,
   }), true)
   await tick()
   assert.equal(qqReads, 0)
@@ -2545,8 +2551,9 @@ test('a partial QQ/KG likes write preserves confirmed changes and runs no auto l
   assert.equal(local.state.kg_liked_song_ids.size, 0)
   const modal = readFileSync(new URL('../../src/components/MusicMultiAddModal/MusicMultiAddModal.tsx', import.meta.url), 'utf8')
   assert.doesNotMatch(modal, /refreshPlatformFavoriteSongs/)
-  assert.match(modal, /if \(!likes \|\| !failedCount\) notifyPlaylistDetailChanged/)
-  assert.match(modal, /if \(!likes \|\| confirmed\) notifyPlaylistDetailChanged/)
+  assert.doesNotMatch(modal, /notifyPlaylistDetailChanged/)
+  assert.match(modal, /updatePlaylistDetailAfterWrite\(\{ source: 'tx', listId: toListId \}, likes\)/)
+  assert.match(modal, /updatePlaylistDetailAfterWrite\(\{ source: 'kg', listId: toListId \}, likes\)/)
 })
 
 test('KG batch API distinguishes all, partial, explicit zero, and unknown confirmations', async () => {
@@ -2600,7 +2607,7 @@ test('KG uncertain batch readiness blocks stale heart writes until an explicit i
     assert.equal(reads, 1)
     if (addedCount !== 0) remote = [...remote, { hash: 'new-song', fileId: 2 }]
     assert.equal(f.commitPlatformTracksWrite(account, true, undefined, {
-      reloadMissingLikes: false, likesStateIncomplete: addedCount !== 0,
+      likesStateIncomplete: addedCount !== 0,
     }), true)
     await tick()
     assert.equal(reads, 1)
@@ -2727,4 +2734,135 @@ test('KuGou explicit unlike only looks up a missing fileId, following a full pag
   assert.equal(f.arePlatformLikesReady(account), false)
   assert.deepEqual(offsets, [1, 2])
   assert.deepEqual(writes, [810])
+})
+
+test('each platform shares first likes load and merges latest acknowledged writes without unread retry', async () => {
+  for (const source of ['wy', 'tx', 'kg']) {
+    const original = pause()
+    let reads = 0
+    const getData = () => {
+      reads++
+      return original.promise
+    }
+    const local = playlistStore(harness(), {
+      getFavSongs: async () => ({ list: (await getData()).map((id) => ({ mid: id })) }),
+    }, [], {
+      settings: { 'common.wy_cookie': 'MUSIC_U=fake', 'common.kg_cookie': 'userid=7; token=fake' },
+      wy: { getLikedSongList: getData },
+      kg: {
+        getUserPlaylists: async () => ({
+          success: true,
+          data: { createdList: [{ id: '7', listid: 7, isFavorites: true }], collectedList: [] },
+        }),
+        getPlaylistSongs: async () => ({
+          success: true, data: { list: (await getData()).map((hash) => ({ hash, fileId: 11 })) },
+        }),
+      },
+    })
+    const account = local.capturePlaylistAccount(source)
+    if (source === 'kg') await local.ensurePlatformPlaylists('kg', false, account)
+    const old = local.refreshPlatformFavoriteSongs(account)
+    const waiter = local.ensurePlatformLikes(account)
+    await tick()
+    assert.equal(reads, 1, source)
+    assert.equal(local.commitPlatformLikeWrite(account, ['42'], true), true)
+    assert.equal(local.commitPlatformTracksWrite(account, true, undefined, {
+      likes: { ids: ['42', '43'], liked: false },
+    }), true)
+    assert.equal(local.commitPlatformLikeWrite(account, ['44'], true), true)
+    const joined = local.refreshPlatformFavoriteSongs(account)
+    assert.equal(joined, old)
+    const likes = () => local.state[source + '_liked_song_ids']
+    assert.deepEqual(Array.from(likes()), ['44'])
+    original.resolve(['42', '43', '45'])
+    await Promise.all([old, joined, waiter])
+    assert.equal(reads, 1)
+    assert.equal(local.arePlatformLikesReady(account), true)
+    assert.deepEqual(Array.from(likes()), ['45', '44'])
+  }
+})
+
+test('first QQ likes delta survives failed load retry but cannot leak after A→B→A', async () => {
+  const q = harness()
+  let read = pause()
+  const local = playlistStore(q, { getFavSongs: () => read.promise })
+  const original = local.capturePlaylistAccount('tx')
+  const failure = local.refreshPlatformFavoriteSongs(original)
+  const rejected = assert.rejects(failure, /offline/)
+  assert.equal(local.commitPlatformLikeWrite(original, ['44'], true), true)
+  read.reject(new Error('offline'))
+  await rejected
+  assert.equal(local.arePlatformLikesReady(original), false)
+
+  read = pause()
+  const retry = local.refreshPlatformFavoriteSongs(original)
+  read.resolve({ list: [{ mid: '45' }] })
+  await retry
+  assert.deepEqual(Array.from(local.state.tx_liked_song_ids), ['45', '44'])
+
+  q.replace(payload('23456'))
+  read = pause()
+  for (const listener of local.config) listener(['common.tx_cookie'])
+  const beta = local.capturePlaylistAccount('tx')
+  await tick()
+  assert.equal(local.commitPlatformLikeWrite(beta, ['66'], true), true)
+  const betaRead = read
+  q.replace(payload('12345'))
+  read = pause()
+  for (const listener of local.config) listener(['common.tx_cookie'])
+  const alpha = local.capturePlaylistAccount('tx')
+  await tick()
+  assert.equal(local.commitPlatformLikeWrite(beta, ['67'], true), false)
+  const fresh = local.refreshPlatformFavoriteSongs(alpha)
+  betaRead.resolve({ list: [{ mid: '68' }] })
+  read.resolve({ list: [{ mid: '69' }] })
+  await fresh
+  assert.deepEqual(Array.from(local.state.tx_liked_song_ids), ['69'])
+})
+
+test('known favorites writes clear exact detail cache without event or read, even for KG numeric write alias', async () => {
+  const calls = []
+  const events = []
+  const f = detailFixture(async (source, id, page) => {
+    calls.push([source, id, page])
+    return detailResult(['track'])
+  }, (data) => events.push(data))
+  for (const [source, viewId, writeId] of [
+    ['wy', 'wy__12', '12'], ['tx', 'tx__12', '12'], ['kg', 'kg__global-kg-id', '12'],
+  ]) {
+    await f.getListDetail(viewId, source, 1)
+    const before = calls.length
+    f.updatePlaylistDetailAfterWrite({ source, listId: writeId }, true)
+    await tick()
+    assert.equal(calls.length, before)
+    assert.deepEqual(events, [])
+    await f.getListDetail(viewId, source, 1)
+    assert.equal(calls.length, before + 1)
+  }
+  f.updatePlaylistDetailAfterWrite({ source: 'wy', listId: 'ordinary' }, false)
+  assert.deepEqual(events, [{ source: 'wy', listId: 'ordinary' }])
+})
+
+test('an ordinary WY playlist with the favorite title cannot send confirmed writes to the favorites journal', async () => {
+  const local = playlistStore(harness(), {}, [], {
+    settings: { 'common.wy_cookie': 'MUSIC_U=fake' },
+    wy: { getUserPlaylists: async () => [
+      { id: '17', userId: 17, specialType: 5, name: '我喜欢的音乐' },
+      { id: '18', userId: 17, specialType: 0, name: '我喜欢的音乐' },
+      { id: '19', userId: 19, specialType: 5, name: '我喜欢的音乐', subscribed: true },
+    ] },
+  })
+  const account = local.capturePlaylistAccount('wy')
+  assert.equal(local.isOwnFavoriteList(account, 'wy__17'), false)
+  await local.ensurePlatformPlaylists('wy')
+  assert.equal(local.isOwnFavoriteList(account, 'wy__17'), true)
+  assert.equal(local.isOwnFavoriteList(account, 'wy__18'), false)
+  assert.equal(local.isOwnFavoriteList(account, 'wy__19'), false)
+  for (const path of [
+    'MusicAddModal/MusicAddModal.tsx', 'MusicMultiAddModal/MusicMultiAddModal.tsx', 'OnlineList/index.tsx',
+  ]) {
+    const text = readFileSync(new URL('../../src/components/' + path, import.meta.url), 'utf8')
+    assert.match(text, /isOwnFavoriteList\(account,/)
+    assert.doesNotMatch(text, /endsWith\('喜欢的音乐'\)|notifyPlaylistDetailChanged/)
+  }
 })

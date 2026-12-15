@@ -1,5 +1,4 @@
-import { commitPlatformTracksWrite } from '@/core/platformPlaylists'
-import userState from '@/store/user/state'
+import { commitPlatformTracksWrite, isOwnFavoriteList } from '@/core/platformPlaylists'
 import { capturePlaylistAccount, isCurrentPlaylistAccount } from '@/core/platformPlaylistSession'
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import Dialog, { type DialogType } from '@/components/common/Dialog'
@@ -18,14 +17,11 @@ import { resolveQQTrack } from '@/utils/musicSdk/tx/qqTrackIdentity'
 
 import { addSongsToPlaylist as kgBatchAddSongs } from '@/utils/musicSdk/kg/utils/api'
 import {
-  addWyLikedSong,
-  addTxLikedSong,
-  addKgLikedSong,
   updateWySubscribedPlaylistTrackCount,
 } from '@/store/user/action'
-import { notifyPlaylistDetailChanged } from '@/core/songlist'
+import { updatePlaylistDetailAfterWrite } from '@/core/songlist'
 import { Text, View } from 'react-native'
-import { useWySubscribedPlaylists, useKgSubscribedPlaylists, useWyUid } from '@/store/user/hook.ts'
+import { useWyUid } from '@/store/user/hook.ts'
 import { log } from '@/utils/log'
 import { applyTxSongMetaFix } from '@/utils/txSongMetaFix'
 
@@ -49,8 +45,6 @@ export default forwardRef<MusicMultiAddModalType, MusicMultiAddModalProps>(({ on
   const [selectInfo, setSelectInfo] = useState<SelectInfo>(initSelectInfo)
   const [playlistType, setPlaylistType] = useState<'local' | 'wy' | 'tx' | 'kg'>('local')
   const theme = useTheme()
-  const subscribedPlaylists = useWySubscribedPlaylists()
-  const kgPlaylists = useKgSubscribedPlaylists()
   const wyUid = useWyUid()
 
   useEffect(() => {
@@ -113,23 +107,20 @@ export default forwardRef<MusicMultiAddModalType, MusicMultiAddModalProps>(({ on
 
       const songIds = selectedList.map((m) => m.meta.songId).reverse()
 
-      const isLikedPlaylist = (name: string) => name.endsWith('喜欢的音乐')
-
       wyApi
         .manipulatePlaylistTracks('add', toListId, songIds, account)
         .then(() => {
-          const likes = isLikedPlaylist(listInfo.name)
+          const likes = isOwnFavoriteList(account, `wy__${toListId}`)
           if (
             !commitPlatformTracksWrite(account, likes, () => {
-              if (likes) songIds.forEach(addWyLikedSong)
               updateWySubscribedPlaylistTrackCount(toListId, songIds.length)
-            })
+            }, { likes: { ids: songIds, liked: true } })
           )
             return
           onAdded?.()
           toast(t('list_edit_action_tip_add_success'))
 
-          notifyPlaylistDetailChanged({ source: 'wy', listId: toListId })
+          updatePlaylistDetailAfterWrite({ source: 'wy', listId: toListId }, likes)
         })
         .catch((err) => {
           if (!isCurrentPlaylistAccount(account)) return
@@ -189,12 +180,12 @@ export default forwardRef<MusicMultiAddModalType, MusicMultiAddModalProps>(({ on
             !commitPlatformTracksWrite(
               account,
               likes,
-              () => { if (likes) confirmedIds.forEach(addTxLikedSong) },
-              { reloadMissingLikes: failedCount === 0 }
+              undefined,
+              { likes: { ids: confirmedIds, liked: true } }
             )
           )
             return
-          if (!likes || !failedCount) notifyPlaylistDetailChanged({ source: 'tx', listId: toListId })
+          updatePlaylistDetailAfterWrite({ source: 'tx', listId: toListId }, likes)
           let fixedCount = 0
           if (fixedSongs.length > 0) {
             try {
@@ -273,19 +264,17 @@ export default forwardRef<MusicMultiAddModalType, MusicMultiAddModalProps>(({ on
             toast(result.message || t('list_edit_action_tip_add_failed'))
             return
           }
-          const likes = userState.kg_subscribed_playlists.some(
-            (p) => p.isFavorites && String(p.listid) === String(listid)
-          )
+          const likes = isOwnFavoriteList(account, `kg__${toListId}`)
           const confirmed = result.addedCount === songsInfo.length
           if (
             !commitPlatformTracksWrite(
               account,
               likes,
-              () => {
-                if (likes && confirmed)
-                  selectedList.forEach((m) => addKgLikedSong(m.meta.hash || m.meta.songId))
-              },
-              { reloadMissingLikes: confirmed, likesStateIncomplete: !confirmed && result.addedCount !== 0 }
+              undefined,
+              {
+                likes: confirmed ? { ids: selectedList.map((m) => m.meta.hash || m.meta.songId), liked: true } : undefined,
+                likesStateIncomplete: !confirmed && result.addedCount !== 0,
+              }
             )
           )
             return
@@ -298,7 +287,7 @@ export default forwardRef<MusicMultiAddModalType, MusicMultiAddModalProps>(({ on
                 ? `酷狗只返回 ${addedCount}/${songsInfo.length} 条添加结果，未确认具体曲目，请手动刷新歌单查看`
                 : '酷狗未返回可确认的添加结果，请手动刷新歌单查看'
           )
-          if (!likes || confirmed) notifyPlaylistDetailChanged({ source: 'kg', listId: toListId })
+          updatePlaylistDetailAfterWrite({ source: 'kg', listId: toListId }, likes)
         })
         .catch((err) => {
           if (!isCurrentPlaylistAccount(account)) return

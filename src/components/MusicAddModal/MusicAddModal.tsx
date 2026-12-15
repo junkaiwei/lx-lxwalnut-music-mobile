@@ -1,5 +1,4 @@
-import userState from '@/store/user/state'
-import { commitPlatformTracksWrite } from '@/core/platformPlaylists'
+import { commitPlatformTracksWrite, isOwnFavoriteList } from '@/core/platformPlaylists'
 import { capturePlaylistAccount, isCurrentPlaylistAccount } from '@/core/platformPlaylistSession'
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import Dialog, { type DialogType } from '@/components/common/Dialog'
@@ -21,16 +20,10 @@ import { useTheme } from '@/store/theme/hook'
 import { getPlaylistType, savePlaylistType } from '@/utils/data'
 import { Text, View } from 'react-native'
 import {
-  addWyLikedSong,
-  removeWyLikedSong,
   updateWySubscribedPlaylistTrackCount,
-  addTxLikedSong,
-  removeTxLikedSong,
-  addKgLikedSong,
-  removeKgLikedSong,
 } from '@/store/user/action.ts'
-import { notifyPlaylistDetailChanged } from '@/core/songlist.ts'
-import { useWySubscribedPlaylists, useWyUid } from '@/store/user/hook.ts'
+import { updatePlaylistDetailAfterWrite } from '@/core/songlist.ts'
+import { useWyUid } from '@/store/user/hook.ts'
 import { log } from '@/utils/log'
 import { useSettingValue } from '@/store/setting/hook'
 
@@ -56,7 +49,6 @@ export default forwardRef<MusicAddModalType, MusicAddModalProps>(({ onAdded }, r
   const [selectInfo, setSelectInfo] = useState<SelectInfo>(initSelectInfo as SelectInfo)
   const [playlistType, setPlaylistType] = useState<'local' | 'wy' | 'tx' | 'kg'>('local')
   const theme = useTheme()
-  const subscribedPlaylists = useWySubscribedPlaylists()
   const wyUid = useWyUid()
   const kgCookie = useSettingValue('common.kg_cookie')
 
@@ -113,40 +105,35 @@ export default forwardRef<MusicAddModalType, MusicAddModalProps>(({ onAdded }, r
         return
       }
 
-      const sourcePlaylist = subscribedPlaylists.find((p) => `wy__${p.id}` === fromListId)
-      const isLikedPlaylist = (name: string) => name.endsWith('喜欢的音乐')
-
       if (isMove) {
         wyApi
           .manipulatePlaylistTracks('add', toListId, [songId], account)
           .then(() => {
-            const likes = isLikedPlaylist(listInfo.name)
+            const likes = isOwnFavoriteList(account, `wy__${toListId}`)
             if (
               !commitPlatformTracksWrite(account, likes, () => {
-                if (likes) addWyLikedSong(songId)
                 updateWySubscribedPlaylistTrackCount(toListId, 1)
-              })
+              }, { likes: { ids: [songId], liked: true } })
             )
               return
             const sourcePlaylistId = fromListId.replace('wy__', '')
 
-            notifyPlaylistDetailChanged({ source: 'wy', listId: toListId })
+            updatePlaylistDetailAfterWrite({ source: 'wy', listId: toListId }, likes)
             return wyApi.manipulatePlaylistTracks('del', sourcePlaylistId, [songId], account)
           })
           .then(() => {
             const sourcePlaylistId = fromListId.replace('wy__', '')
-            const likes = isLikedPlaylist(sourcePlaylist?.name || '')
+            const likes = isOwnFavoriteList(account, `wy__${sourcePlaylistId}`)
             if (
               !commitPlatformTracksWrite(account, likes, () => {
-                if (likes) removeWyLikedSong(songId)
                 updateWySubscribedPlaylistTrackCount(sourcePlaylistId, -1)
-              })
+              }, { likes: { ids: [songId], liked: false } })
             )
               return
             onAdded?.()
             toast(t('list_edit_action_tip_move_success'))
 
-            notifyPlaylistDetailChanged({ source: 'wy', listId: sourcePlaylistId })
+            updatePlaylistDetailAfterWrite({ source: 'wy', listId: sourcePlaylistId }, likes)
           })
           .catch((err) => {
             if (!isCurrentPlaylistAccount(account)) return
@@ -159,18 +146,17 @@ export default forwardRef<MusicAddModalType, MusicAddModalProps>(({ onAdded }, r
         wyApi
           .manipulatePlaylistTracks('add', toListId, [songId], account)
           .then(() => {
-            const likes = isLikedPlaylist(listInfo.name)
+            const likes = isOwnFavoriteList(account, `wy__${toListId}`)
             if (
               !commitPlatformTracksWrite(account, likes, () => {
-                if (likes) addWyLikedSong(songId)
                 updateWySubscribedPlaylistTrackCount(toListId, 1)
-              })
+              }, { likes: { ids: [songId], liked: true } })
             )
               return
             onAdded?.()
             toast(t('list_edit_action_tip_add_success'))
 
-            notifyPlaylistDetailChanged({ source: 'wy', listId: toListId })
+            updatePlaylistDetailAfterWrite({ source: 'wy', listId: toListId }, likes)
           })
           .catch((err) => {
             if (!isCurrentPlaylistAccount(account)) return
@@ -221,28 +207,28 @@ export default forwardRef<MusicAddModalType, MusicAddModalProps>(({ onAdded }, r
           .addSongToPlaylist(toListId, [String(songMid)])
           .then((result) => {
             if (
-              !commitPlatformTracksWrite(account, result.isLikedPlaylist, () => {
-                if (result.isLikedPlaylist) result.confirmedIds.forEach(addTxLikedSong)
+              !commitPlatformTracksWrite(account, result.isLikedPlaylist, undefined, {
+                likes: { ids: result.confirmedIds, liked: true },
               })
             )
               return
 
-            notifyPlaylistDetailChanged({ source: 'tx', listId: toListId })
+            updatePlaylistDetailAfterWrite({ source: 'tx', listId: toListId }, result.isLikedPlaylist)
             return txApi.removeSongFromPlaylist(sourcePlaylistId, [String(songMid)])
           })
           .then((result) => {
             if (!result) return
             const likes = result.isLikedPlaylist
             if (
-              !commitPlatformTracksWrite(account, likes, () => {
-                if (likes) result.confirmedIds.forEach(removeTxLikedSong)
+              !commitPlatformTracksWrite(account, likes, undefined, {
+                likes: { ids: result.confirmedIds, liked: false },
               })
             )
               return
             onAdded?.()
             toast(t('list_edit_action_tip_move_success'))
 
-            notifyPlaylistDetailChanged({ source: 'tx', listId: sourcePlaylistId })
+            updatePlaylistDetailAfterWrite({ source: 'tx', listId: sourcePlaylistId }, likes)
           })
           .catch((err) => {
             if (!isCurrentPlaylistAccount(account)) return
@@ -256,15 +242,15 @@ export default forwardRef<MusicAddModalType, MusicAddModalProps>(({ onAdded }, r
           .addSongToPlaylist(toListId, [String(songMid)])
           .then((result) => {
             if (
-              !commitPlatformTracksWrite(account, result.isLikedPlaylist, () => {
-                if (result.isLikedPlaylist) result.confirmedIds.forEach(addTxLikedSong)
+              !commitPlatformTracksWrite(account, result.isLikedPlaylist, undefined, {
+                likes: { ids: result.confirmedIds, liked: true },
               })
             )
               return
 
             onAdded?.()
             toast(t('list_edit_action_tip_add_success'))
-            notifyPlaylistDetailChanged({ source: 'tx', listId: toListId })
+            updatePlaylistDetailAfterWrite({ source: 'tx', listId: toListId }, result.isLikedPlaylist)
           })
           .catch((err) => {
             if (!isCurrentPlaylistAccount(account)) return
@@ -305,10 +291,7 @@ export default forwardRef<MusicAddModalType, MusicAddModalProps>(({ onAdded }, r
         Number((musicInfo.meta as any)?.mixSongId) || Number(musicInfo.meta?.songId) || 0
 
       const likeKey = songHash || String(musicInfo.meta.songId)
-      const isLikes = (id: string | number) =>
-        userState.kg_subscribed_playlists.some(
-          (p) => p.isFavorites && (String(p.listid) === String(id) || String(p.id) === String(id))
-        )
+      const isLikes = (id: string | number) => isOwnFavoriteList(account, `kg__${id}`)
       if (isMove) {
         const sourcePlaylistId = fromListId.replace('kg__', '')
         addKgSongToPlaylist(kgCookie, toListId, {
@@ -322,13 +305,13 @@ export default forwardRef<MusicAddModalType, MusicAddModalProps>(({ onAdded }, r
             if (result.success) {
               const likes = isLikes(toListId)
               if (
-                !commitPlatformTracksWrite(account, likes, () => {
-                  if (likes) addKgLikedSong(likeKey)
+                !commitPlatformTracksWrite(account, likes, undefined, {
+                  likes: { ids: [likeKey], liked: true },
                 })
               )
                 return
 
-              notifyPlaylistDetailChanged({ source: 'kg', listId: toListId })
+              updatePlaylistDetailAfterWrite({ source: 'kg', listId: toListId }, likes)
               return removeKgSongsFromPlaylist(kgCookie, Number(sourcePlaylistId), [songHash])
             } else {
               throw new Error(result.message || t('list_edit_action_tip_move_failed'))
@@ -339,15 +322,15 @@ export default forwardRef<MusicAddModalType, MusicAddModalProps>(({ onAdded }, r
             if (result?.success) {
               const likes = isLikes(sourcePlaylistId)
               if (
-                !commitPlatformTracksWrite(account, likes, () => {
-                  if (likes) removeKgLikedSong(likeKey)
+                !commitPlatformTracksWrite(account, likes, undefined, {
+                  likes: { ids: [likeKey], liked: false },
                 })
               )
                 return
               onAdded?.()
               toast(t('list_edit_action_tip_move_success'))
 
-              notifyPlaylistDetailChanged({ source: 'kg', listId: sourcePlaylistId })
+              updatePlaylistDetailAfterWrite({ source: 'kg', listId: sourcePlaylistId }, likes)
             } else {
               toast(result?.message || t('list_edit_action_tip_move_failed'))
             }
@@ -371,8 +354,8 @@ export default forwardRef<MusicAddModalType, MusicAddModalProps>(({ onAdded }, r
             if (result.success) {
               const likes = isLikes(toListId)
               if (
-                !commitPlatformTracksWrite(account, likes, () => {
-                  if (likes) addKgLikedSong(likeKey)
+                !commitPlatformTracksWrite(account, likes, undefined, {
+                  likes: { ids: [likeKey], liked: true },
                 })
               )
                 return
@@ -383,12 +366,12 @@ export default forwardRef<MusicAddModalType, MusicAddModalProps>(({ onAdded }, r
               const newCover = result.song?.cover
                 ? result.song.cover.replace('{size}', '400')
                 : undefined
-              notifyPlaylistDetailChanged({
+              updatePlaylistDetailAfterWrite({
                 source: 'kg',
                 listId: globalCollectionId,
                 addedSong: result.song,
                 newCover,
-              })
+              }, likes)
             } else {
               log.error(
                 `LIBRARY song_add_failed platform=kg listId=${toListId} reason=${result.message || 'unknown'}`

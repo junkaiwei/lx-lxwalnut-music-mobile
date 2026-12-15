@@ -16,7 +16,9 @@ import playerState from '@/store/player/state'
 import { LIST_IDS } from '@/config/constant'
 import listState from '@/store/list/state'
 import { getListMusics } from '@/core/list'
-import { useTxSubscribedPlaylists } from '@/store/user/hook'
+import { useKgSubscribedPlaylists, useTxSubscribedPlaylists, useWySubscribedPlaylists } from '@/store/user/hook'
+import { isOwnFavoriteList } from '@/core/platformPlaylists'
+import { capturePlaylistAccount } from '@/core/platformPlaylistSession'
 import { log } from '@/utils/log'
 import { logListHead } from '@/utils/debugLog'
 import { toast } from '@/utils/tools'
@@ -96,6 +98,16 @@ export default forwardRef<MusicListType, MusicListProps>(
       [loader, info.source, info.id]
     )
     const txPlaylists = useTxSubscribedPlaylists()
+    useWySubscribedPlaylists()
+    useKgSubscribedPlaylists()
+    useSettingValue(
+      info.source === 'wy' ? 'common.wy_cookie' : info.source === 'kg' ? 'common.kg_cookie' : 'common.tx_cookie'
+    )
+    const heartSource = info.source === 'wy' || info.source === 'tx' || info.source === 'kg' ? info.source : null
+    const favoriteRowsSource =
+      !useLocalData && heartSource && isOwnFavoriteList(capturePlaylistAccount(heartSource), `${heartSource}__${info.id}`)
+        ? heartSource
+        : undefined
     const txId = 'tx__' + info.id.replace(/^tx__/, '')
     const txIsUserCreated =
       info.source === 'tx' && txPlaylists.some((p) => p.id === txId && !p.isCollected)
@@ -574,6 +586,7 @@ export default forwardRef<MusicListType, MusicListProps>(
         onLoadMore={handleLoadMore}
         onListUpdate={handleListUpdate}
         onFavoriteRemoved={handleFavoriteRemoved}
+        favoriteRowsSource={favoriteRowsSource}
         listId={locateKey}
         locateListId={locateKey}
         isCreator={finalIsCreator}
