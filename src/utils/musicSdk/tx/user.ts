@@ -523,6 +523,16 @@ export default {
     const snapshot = captureQQSession()
     if (!snapshot.cookie) throw new Error('未设置QQ音乐Cookie')
     const target = await this.resolvePlaylistWriteTarget(listId, snapshot)
+    return this.writeResolvedPlaylistTracks(method, target, snapshot, songMids, songMeta)
+  },
+
+  async writeResolvedPlaylistTracks(
+    method: PlaylistWriteMethod,
+    target: PlaylistTarget,
+    snapshot: ReturnType<typeof captureQQSession>,
+    songMids: string[],
+    songMeta?: Record<string, { name: string; singer: string }>
+  ) {
     const { tracks, failedMids, candidates } = await this.resolvePlaylistWriteTracks(
       songMids,
       snapshot,
@@ -1208,17 +1218,17 @@ export default {
    */
   async likeSong(songMid: string, like: boolean): Promise<boolean> {
     const snapshot = captureQQSession()
-    const likedListId = await this.getLikedListId()
+    if (!snapshot.cookie) throw new Error('未设置QQ音乐Cookie')
+    if (readQQCookie(snapshot.cookie).identityConflict) {
+      throw new Error('QQ音乐凭证中的账号标识冲突，请重新登录后再写入歌单')
+    }
+    const playlists = await this.getUserPlaylists()
     if (!isCurrentQQAccount(snapshot)) throw new QQAuthenticationError()
-    if (!likedListId) {
-      throw new Error('未找到"我喜欢"歌单')
-    }
+    const liked = playlists.find((entry: any) => !entry.isCollected && positiveWireId(entry.dirid) === 201)
+    const tid = positiveWireId(liked?.tid ?? liked?.id)
+    if (!tid) throw new Error('未找到"我喜欢"歌单')
 
-    if (like) {
-      await this.addSongToPlaylist(likedListId, [songMid])
-    } else {
-      await this.removeSongFromPlaylist(likedListId, [songMid])
-    }
+    await this.writeResolvedPlaylistTracks(like ? 'AddSonglist' : 'DelSonglist', { dirId: 201, tid }, snapshot, [songMid])
 
     return true
   },

@@ -907,9 +907,7 @@ test('QQ signed library reads and writes use the same upstream Cookie field', as
     ['CgiGetPlaylistFavInfo', 1],
     ['CgiGetAlbumFavInfo', 1],
     ['GetPlaylistByUin', 1],
-    ['GetPlaylistByUin', 1],
     ['AddSonglist', 1],
-    ['GetPlaylistByUin', 1],
     ['GetPlaylistByUin', 1],
     ['DelSonglist', 1],
   ])
@@ -1346,6 +1344,19 @@ for (const like of [true, false]) {
     assert.deepEqual(requests, [like ? 'AddSonglist' : 'DelSonglist'])
   })
 }
+
+test('QQ like rejects an unresolved owned directory and a directory response from a switched account', async () => {
+  for (const mode of ['collected', 'missing tid', 'switch']) {
+    const q = harness()
+    const { user, calls } = pendingPlaylistWrite(q)
+    user.getUserPlaylists = async () => {
+      if (mode === 'switch') q.replace(payload('23456'))
+      return [{ dirid: 201, tid: mode === 'missing tid' ? 0 : 12, isCollected: mode === 'collected' }]
+    }
+    await assert.rejects(user.likeSong('200', true), mode === 'switch' ? QQAuthenticationError : /未找到/)
+    assert.deepEqual(calls, [])
+  }
+})
 
 for (const [outer, inner, business] of [[80105, 0, 0], [0, 80105, 0], [0, 0, 80105]]) {
   test(`QQ favorite explicit rejection ${outer}/${inner}/${business} neither reads back nor retries`, async () => {
