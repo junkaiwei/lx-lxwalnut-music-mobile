@@ -30,7 +30,7 @@ import { weapi } from '@/utils/musicSdk/wy/utils/crypto.js'
 import { navigations } from '@/navigation'
 
 import wyApi from '@/utils/musicSdk/wy/user'
-import txApi, { type QQHeartTrace } from '@/utils/musicSdk/tx/user'
+import txApi from '@/utils/musicSdk/tx/user'
 import { getQQLikedSongKey, normalizeQQSongId, rememberQQTrackId, resolveQQTrack } from '@/utils/musicSdk/tx/qqTrackIdentity'
 import { log } from '@/utils/log'
 import { addSongToPlaylist, removeSongsFromPlaylist } from '@/utils/musicSdk/kg/utils/api'
@@ -394,36 +394,22 @@ export const handleShowArtistDetail = async (
   }
 }
 
-let qqHeartTraceSequence = 0
-const makeQQHeartTrace = (): QQHeartTrace => {
-  const tap = ++qqHeartTraceSequence
-  const clock = () => typeof performance === 'undefined' ? Date.now() : performance.now()
-  const start = clock()
-  return (event, fields = {}) => {
-    console.warn('[QQ_HEART_TRACE] ' + JSON.stringify({
-      tap, event, tsMs: Date.now(), elapsedMs: Math.max(0, Math.round(clock() - start)), ...fields,
-    }))
-  }
-}
 const pendingHearts = new Set<string>()
+// QQ can reject an immediate delete after it acknowledges adding the same song.
+const QQ_LIKE_SETTLE_MS = 1200
+const qqLikeSettling = new Map<string, number>()
 const withPendingHeart = async (
   account: PlaylistAccount,
   musicInfo: LX.Music.MusicInfoOnline,
-  likeAction: () => Promise<boolean | void>,
-  trace?: QQHeartTrace
+  likeAction: () => Promise<boolean | void>
 ) => {
   const key = JSON.stringify([account.source, account.version, musicInfo.id || musicInfo.meta.songId])
-  if (pendingHearts.has(key)) {
-    trace?.('lock_blocked')
-    return
-  }
+  if (pendingHearts.has(key)) return
   pendingHearts.add(key)
-  trace?.('lock_acquired')
   try {
     return await likeAction()
   } finally {
     pendingHearts.delete(key)
-    trace?.('unlock')
   }
 }
 
@@ -477,8 +463,6 @@ export const handleTxLikeMusic = async (musicInfo: LX.Music.MusicInfoOnline, lis
     return
   }
 
-  const trace = makeQQHeartTrace()
-  trace('tap')
   const track = resolveQQTrack(musicInfo)
   const account = capturePlaylistAccount('tx')
   return withPendingHeart(account, musicInfo, async () => {
@@ -492,13 +476,19 @@ export const handleTxLikeMusic = async (musicInfo: LX.Music.MusicInfoOnline, lis
       if (!isCurrentPlaylistAccount(account)) return
       if (!likeKey) throw new Error('无法确认这首歌的 QQ 音乐 ID')
       const like = !unlike && !userState.tx_liked_song_ids.has(likeKey)
-      trace('decision', { operation: like ? 'like' : 'unlike' })
-      await txApi.likeSong(likeKey, like, trace)
+      const key = JSON.stringify([account.version, likeKey])
+      if (!like && (qqLikeSettling.get(key) ?? 0) > Date.now()) return
+      await txApi.likeSong(likeKey, like)
       if (
         commitPlatformLikeWrite(account, [likeKey], like, () => {
           rememberQQTrackId(track.songMid, likeKey)
         })
       ) {
+        if (like) {
+          const now = Date.now()
+          for (const [song, until] of qqLikeSettling) if (until <= now) qqLikeSettling.delete(song)
+          qqLikeSettling.set(key, now + QQ_LIKE_SETTLE_MS)
+        }
         const favorites = userState.tx_subscribed_playlists.find((p) => !p.isCollected && Number(p.dirid) === 201)
         if (favorites) publishPlaylistTrackChanges({
           source: 'tx', listId: favorites.id, ...(like ? { added: [musicInfo] } : { removed: [musicInfo] }),
@@ -507,11 +497,10 @@ export const handleTxLikeMusic = async (musicInfo: LX.Music.MusicInfoOnline, lis
         return unlike
       }
     } catch (error: any) {
-      trace('action_error')
       if (isCurrentPlaylistAccount(account))
         toast(global.i18n.t('op_failed_with_message', { message: error.message }))
     }
-  }, trace)
+  })
 }
 
 export const handleKgLikeMusic = async (musicInfo: LX.Music.MusicInfoOnline, listId?: string) => {

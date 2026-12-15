@@ -2193,7 +2193,7 @@ test('NetEase reads still retry and the credential cannot change their target ac
   assert.deepEqual(received, ['MUSIC_U=account-a', 'MUSIC_U=account-a'])
 })
 
-const likeActionHarness = async (kg, tx, { q = harness(), diagnostics } = {}) => {
+const likeActionHarness = async (kg, tx, now = Date.now) => {
   const settings = {
     'common.wy_cookie': 'MUSIC_U=account-a',
     ...(tx && { 'common.tx_cookie': payload() }),
@@ -2202,6 +2202,7 @@ const likeActionHarness = async (kg, tx, { q = harness(), diagnostics } = {}) =>
   let snapshot = pause()
   let readCount = 0
   const log = { error() {}, warn() {} }
+  const q = harness()
   const local = playlistStore(q, tx ?? {}, [], {
     settings,
     kg,
@@ -2254,7 +2255,7 @@ const likeActionHarness = async (kg, tx, { q = harness(), diagnostics } = {}) =>
       '@/utils/tools': { toast: message => toasts.push(message) },
       '@/utils/log': { log },
     },
-    { global: { i18n: { t: (key) => key }, lx: { isEnableLog: false } }, ...diagnostics }
+    { Date: { now }, global: { i18n: { t: (key) => key }, lx: { isEnableLog: false } } }
   )
   return {
     ...local,
@@ -2769,58 +2770,58 @@ test('QQ favorites use the active directory for direct unlike, ordinary contexts
   }
 })
 
-test('QQ timing traces the original same-row lock and real SDK dispatch, with numeric response data only', async () => {
-  for (const mode of ['success', 'rejected', 'uncertain', 'transport-error']) {
-    const q = harness()
-    const rows = []
-    let clock = 0
-    const tx = { getUserPlaylists: async () => [{ id: '99', tid: 99, dirid: 201, isCollected: false }] }
-    const f = await likeActionHarness(undefined, tx, {
-      q,
-      diagnostics: {
-        performance: { now: () => clock++ },
-        console: { warn: line => rows.push(JSON.parse(line.slice('[QQ_HEART_TRACE] '.length))) },
-      },
-    })
-    await f.refreshPlatformPlaylists('tx', f.capturePlaylistAccount('tx'), true)
-    const sdk = pendingPlaylistWrite(q, f)
-    tx.likeSong = (...args) => sdk.user.likeSong(...args)
-    const track = { source: 'tx', id: 'private_track_id', meta: { songId: '9998123' } }
-    const first = f.actions.handleTxLikeMusic(track, 'tx__99')
-    await sdk.sent.promise
-    await f.actions.handleTxLikeMusic(track, 'tx__99')
-    assert.deepEqual(rows.map(({ event }) => event), [
-      'tap', 'lock_acquired', 'decision', 'provider_dispatch', 'tap', 'lock_blocked',
-    ])
-    assert.deepEqual(sdk.calls, ['DelSonglist'])
-    if (mode === 'transport-error') sdk.reply.reject(new Error('contains private_cookie_string'))
-    else {
-      const response = writeReply(mode === 'rejected' ? 2001 : 0, 'DelSonglist')
-      if (mode === 'uncertain') delete response.body.req_0.data.retCode
-      response.body.req_0.data.unrelated = 'private_cookie_string'
-      sdk.reply.resolve(response)
-    }
-    await first
-    const original = rows.filter(({ tap }) => tap === rows[0].tap)
-    assert.equal(original.at(-1).event, 'unlock')
-    assert.equal(original.find(({ event }) => event === 'decision').operation, 'unlike')
-    assert.ok(original.every(({ tsMs, elapsedMs }, i) =>
-      Number.isSafeInteger(tsMs) && Number.isSafeInteger(elapsedMs) &&
-      (!i || elapsedMs >= original[i - 1].elapsedMs)))
-    const result = original.find(({ event }) => event === 'write_result')
-    const received = original.find(({ event }) => event === 'provider_response')
-    if (mode === 'transport-error') {
-      assert.ok(original.some(({ event }) => event === 'provider_error'))
-      assert.equal(received, undefined)
-    } else {
-      assert.equal(received.status, 200)
-      assert.equal(received.retCode, mode === 'rejected' ? 2001 : mode === 'uncertain' ? undefined : 0)
-      assert.equal(result.hasRetCode, mode !== 'uncertain')
-      assert.equal(result.hasDirId, false)
-      assert.equal(result.outcome, mode === 'success' ? 'confirmed' : mode)
-    }
-    assert.doesNotMatch(JSON.stringify(rows), /private_|9998123|tx__99|fake-sign/)
+test('QQ ignores rapid reversal after a confirmed add, without queuing or rereading likes', async () => {
+  let now = NOW
+  let reads = 0
+  const writes = []
+  const adding = pause()
+  let confirmedAt
+  const f = await likeActionHarness(undefined, {
+    getFavSongs: async () => {
+      reads++
+      return { list: [], hasMore: false }
+    },
+    likeSong: async (id, like) => {
+      writes.push([id, like])
+      if (id === '42') {
+        if (like) {
+          await adding.promise
+          confirmedAt = now
+        } else if (now - confirmedAt < 500) {
+          throw new Error('删除歌曲失败，错误码: 2001')
+        }
+      }
+      return true
+    },
+  }, () => now)
+  const music = id => ({ source: 'tx', id: 'tx_' + id, meta: { songId: id } })
+  const heart = (id = '42') => f.actions.handleTxLikeMusic(music(id), 'tx__100')
+
+  const first = heart()
+  await tick()
+  await heart()
+  assert.deepEqual(writes, [['42', true]])
+  now += 100
+  adding.resolve()
+  await first
+  assert.equal(f.state.tx_liked_song_ids.has('42'), true)
+  const addedAt = now
+
+  for (let ms = 100; ms < 1200; ms += 200) {
+    now = addedAt + ms
+    await heart()
+    assert.equal(f.state.tx_liked_song_ids.has('42'), true)
   }
+  await heart('43')
+  assert.deepEqual(writes, [['42', true], ['43', true]])
+  assert.equal(reads, 1)
+  assert.deepEqual(f.toasts, ['like_success', 'like_success'])
+
+  now = addedAt + 1200
+  await heart()
+  assert.deepEqual(writes, [['42', true], ['43', true], ['42', false]])
+  assert.equal(f.state.tx_liked_song_ids.has('42'), false)
+  assert.equal(reads, 1)
 })
 
 test('a normal NetEase playlist with a favorites-looking name still waits and toggles the heart', async () => {
