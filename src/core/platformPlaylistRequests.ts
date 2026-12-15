@@ -3,7 +3,8 @@ export type PlaylistPlatform = 'wy' | 'tx' | 'kg'
 export type PlaylistRead = 'playlists' | 'likes' | 'albums' | 'artists' | 'identity'
 
 export const createPlaylistRequests = () => {
-  const active = new Map<string, { version: number; task?: Promise<void> }>()
+  type Request = { version: number; partial: boolean; task?: Promise<void> }
+  const active = new Map<string, Request>()
 
   const invalidate = (source: PlaylistPlatform, version: number, read?: PlaylistRead) => {
     if (read) {
@@ -22,13 +23,16 @@ export const createPlaylistRequests = () => {
     isCurrent: () => boolean,
     load: (isFresh: () => boolean) => Promise<T>,
     commit: (data: T) => void,
-    read: PlaylistRead = 'playlists'
+    read: PlaylistRead = 'playlists',
+    partial = false
   ): Promise<void> => {
     if (!isCurrent()) return Promise.resolve()
     const key = source + ':' + read
     const existing = active.get(key)
-    if (existing?.version === version && existing.task) return existing.task
-    const request: { version: number; task?: Promise<void> } = { version }
+    // A full refresh also satisfies a partial preload, but not the reverse.
+    if (existing?.version === version && existing.task && (partial || !existing.partial))
+      return existing.task
+    const request: Request = { version, partial }
     const isFresh = () => active.get(key) === request && isCurrent()
     const task = Promise.resolve()
       .then(async () => {

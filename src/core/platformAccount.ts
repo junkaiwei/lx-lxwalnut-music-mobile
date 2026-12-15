@@ -238,8 +238,8 @@ const writeQQCookie = (cookie: string) => {
 const qqAccount = createQQSession<PlatformAccountProfile>({
   getCookie: () => settingState.setting['common.tx_cookie'],
   writeCookie: writeQQCookie,
-  async verify(cookie) {
-    const profile = await txUser.getUserInfo(cookie)
+  async verify(cookie, mode) {
+    const profile = await txUser.getUserInfo(cookie, mode)
     return { name: profile.name, avatar: profile.avatar, userId: profile.uin }
   },
   renew: requestQQCredentialRenewal,

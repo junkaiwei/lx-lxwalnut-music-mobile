@@ -183,6 +183,7 @@ export default {
         source: 'tx',
         interval: formatPlayTime(item.interval),
         songId: item.id,
+        songType: item.songType ?? item.songtype ?? item.type,
         albumMid: item.album?.mid ?? '',
         strMediaMid: item.file.media_mid,
         songmid: item.mid,

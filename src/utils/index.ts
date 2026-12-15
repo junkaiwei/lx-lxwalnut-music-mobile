@@ -134,6 +134,7 @@ export const toNewMusicInfo = (oldMusicInfo: any): LX.Music.MusicInfo | null => 
         meta.albumMid = oldMusicInfo.albumMid
         meta.id = oldMusicInfo.songId || oldMusicInfo.id
         meta.vid = oldMusicInfo.vid || oldMusicInfo.meta?.vid || ''
+        meta.songType = oldMusicInfo.songType ?? oldMusicInfo.songtype ?? sourceMeta.songType
         break
       case 'mg':
         meta.copyrightId = oldMusicInfo.copyrightId
@@ -202,6 +203,7 @@ export const toOldMusicInfo = (minfo: LX.Music.MusicInfo): any => {
         oInfo.albumMid = minfo.meta?.albumMid || minfo.albumMid || ''
         oInfo.songId = minfo.meta?.id || minfo.meta?.songId || minfo.songId || minfo.id || ''
         oInfo.vid = minfo.meta?.vid || minfo.vid || ''
+        oInfo.songType = minfo.meta?.songType
         break
       case 'mg':
         oInfo.copyrightId = minfo.meta?.copyrightId
