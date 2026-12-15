@@ -42,8 +42,10 @@ export interface PlatformUserData {
 
 const toSongCount = (playlist: any): number => {
   for (const key of ['trackCount', 'songCount']) {
-    const value = Number(playlist?.[key])
-    if (Number.isFinite(value) && value > 0) return value
+    const raw = playlist?.[key]
+    if (raw == null || (typeof raw === 'string' && !raw.trim())) continue
+    const value = Number(raw)
+    if (Number.isFinite(value) && value >= 0) return value
   }
   return 0
 }

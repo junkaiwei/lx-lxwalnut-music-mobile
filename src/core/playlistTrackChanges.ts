@@ -22,6 +22,7 @@ export interface PlaylistTrackChanges {
   listId: string
   added?: LX.Music.MusicInfoOnline[]
   removed?: LX.Music.MusicInfoOnline[]
+  refreshMetadataIfFirstRemoved?: boolean
 }
 
 export const playlistTrackKey = (source: PlaylistTrackSource, song: LX.Music.MusicInfo) => {
@@ -30,6 +31,12 @@ export const playlistTrackKey = (source: PlaylistTrackSource, song: LX.Music.Mus
   if (song.source === 'kg' && song.meta.hash) return song.meta.hash.toLowerCase()
   return String(song.meta.songId || song.id)
 }
+
+export const isFirstPlaylistTrackRemoved = (
+  first: LX.Music.MusicInfoOnline | undefined, change: PlaylistTrackChanges
+) => !!first && !!change.refreshMetadataIfFirstRemoved && !!change.removed?.some(
+  (song) => playlistTrackKey(change.source, song) === playlistTrackKey(change.source, first)
+)
 
 export const applyPlaylistTrackChanges = <T extends LX.Music.MusicInfo>(
   list: T[],

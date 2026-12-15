@@ -301,17 +301,22 @@ export const needsPlaylistPageRebuild = (
     (!!entry?.stale && !entry.pages.has(`${key}__${page}`))
 }
 
-export const getFreshPlaylistPrefix = async (source: LX.OnlineSource, id: string, throughPage: number) => {
+export const getFreshPlaylistPrefix = async (source: LX.OnlineSource, id: string, throughPage: number, isRefresh = false) => {
   const existing = cache.get(detailKey(source, id)) as LimitDetailCache | undefined
-  const entry = getDetailCache(source, id, !!existing?.stale)
+  const entry = getDetailCache(source, id, isRefresh || !!existing?.stale)
   const list: LX.Music.MusicInfoOnline[] = []
   entry.readers++
   try {
+    let metadata: ListDetailInfo['info'] | undefined
     for (let page = 1; ; page++) {
       const result = await getListDetailLimit(source, id, page, entry)
+      metadata ??= result.info
       list.push(...result.list)
-      if (!result.list.length || page >= throughPage || page >= Math.ceil(result.total / result.limit))
-        return { ...result, list }
+      if (!result.list.length || page >= throughPage || page >= Math.ceil(result.total / result.limit)) {
+        assertCurrentDetail(detailKey(source, id), entry)
+        if (entry.stale) throw new Error('歌单读取期间发生修改，请重试')
+        return { ...result, info: metadata, list }
+      }
     }
   } finally {
     entry.readers--
@@ -427,4 +432,16 @@ export const capturePlaylistDetailRead = (source: LX.OnlineSource, id: string) =
   const entry = cache.get(key) as LimitDetailCache | undefined
   return () => !!entry && cache.get(key) === entry && !entry.stale &&
     (!entry.account || isCurrentPlaylistAccount(entry.account))
+}
+
+export const applyCachedPlaylistMetadata = (
+  source: LX.OnlineSource, id: string, metadata: { cover: string; total: number }
+) => {
+  const detail = songlistState.listDetailInfo
+  if (!detail || detail.source !== source || !isSamePlaylistDetail(source, id, detail.id)) return
+  if (metadata.cover) detail.info = { ...detail.info, img: metadata.cover }
+  if (Number.isFinite(metadata.total) && metadata.total >= 0) {
+    detail.total = metadata.total
+    detail.maxPage = Math.ceil(metadata.total / detail.limit)
+  }
 }

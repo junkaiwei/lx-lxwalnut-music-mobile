@@ -133,7 +133,7 @@ export default forwardRef<MusicAddModalType, MusicAddModalProps>(({ onAdded }, r
             onAdded?.()
             toast(t('list_edit_action_tip_move_success'))
 
-            publishPlaylistTrackChanges({ source: 'wy', listId: sourcePlaylistId, removed: musicInfo.source === 'wy' ? [musicInfo] : [] })
+            publishPlaylistTrackChanges({ source: 'wy', listId: sourcePlaylistId, refreshMetadataIfFirstRemoved: true, removed: musicInfo.source === 'wy' ? [musicInfo] : [] })
           })
           .catch((err) => {
             if (!isCurrentPlaylistAccount(account)) return
@@ -230,7 +230,7 @@ export default forwardRef<MusicAddModalType, MusicAddModalProps>(({ onAdded }, r
             toast(t('list_edit_action_tip_move_success'))
 
             if (result.confirmedIds.includes(getQQLikedSongKey(musicInfo)))
-              publishPlaylistTrackChanges({ source: 'tx', listId: sourcePlaylistId, removed: [musicInfo] })
+              publishPlaylistTrackChanges({ source: 'tx', listId: sourcePlaylistId, refreshMetadataIfFirstRemoved: true, removed: [musicInfo] })
           })
           .catch((err) => {
             if (!isCurrentPlaylistAccount(account)) return
@@ -333,7 +333,7 @@ export default forwardRef<MusicAddModalType, MusicAddModalProps>(({ onAdded }, r
               onAdded?.()
               toast(t('list_edit_action_tip_move_success'))
 
-              publishPlaylistTrackChanges({ source: 'kg', listId: sourcePlaylistId, removed: musicInfo.source === 'kg' ? [musicInfo] : [] })
+              publishPlaylistTrackChanges({ source: 'kg', listId: sourcePlaylistId, refreshMetadataIfFirstRemoved: true, removed: musicInfo.source === 'kg' ? [musicInfo] : [] })
             } else {
               toast(result?.message || t('list_edit_action_tip_move_failed'))
             }

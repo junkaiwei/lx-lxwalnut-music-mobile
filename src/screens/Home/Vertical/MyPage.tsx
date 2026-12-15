@@ -55,7 +55,6 @@ import {
   subscribeQQDailyCandidates,
 } from '@/core/dailyRecommendation'
 import { recPlaylistNames, recSongsCache, saveSongsAsPlaylist } from '@/core/recPlaylist'
-import { useLikedCount } from '@/store/user/hook'
 
 import WyCookie from '@/screens/Home/Views/Setting/settings/Basic/WyCookie'
 import TxCookie from '@/screens/Home/Views/Setting/settings/Basic/TxCookie'
@@ -381,15 +380,7 @@ export default memo(
     }, [])
 
     const favRow = source === 'local' ? null : platformData.favorites
-    const likedIdCount = useLikedCount(source === 'local' ? null : source)
-    /*
-      songCount comes from the platform playlist API (trackCount) and is the accurate
-      value. likedIdCount tracks the id set returned by `/weapi/song/like/get`, which is
-      incomplete and stale (measured 280 while the real count was 290), lives only in
-      memory, and gets patched by runtime like actions. Keep songCount first and fall
-      back to the set size only when the API gives no number.
-    */
-    const favCardSongs = source === 'local' ? loveCount : (favRow?.songCount ?? likedIdCount ?? 0)
+    const favCardSongs = source === 'local' ? loveCount : (favRow?.songCount ?? 0)
     const favCardLists =
       source === 'local'
         ? playlistCount

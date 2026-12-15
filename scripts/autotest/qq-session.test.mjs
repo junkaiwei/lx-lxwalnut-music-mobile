@@ -355,11 +355,11 @@ const load = (path, mocks, globals = {}, extra = '') => {
 const detailResult = (ids, page = 1, total = ids.length, limit = 30) => ({
   list: ids.map(id => ({ id })), total, page, limit,
 })
-const detailFixture = (read) => {
+const detailFixture = (read, detailState = {}) => {
   let version = 1
   const {
     getListDetail, getListDetailAll, clearListDetailCache, markPlaylistDetailStale,
-    needsPlaylistPageRebuild, getFreshPlaylistPrefix, capturePlaylistDetailRead, getPlaylistDetailGeneration,
+    needsPlaylistPageRebuild, getFreshPlaylistPrefix, capturePlaylistDetailRead, getPlaylistDetailGeneration, applyCachedPlaylistMetadata,
   } = load(
     'src/core/songlist.ts',
     {
@@ -367,7 +367,7 @@ const detailFixture = (read) => {
         capturePlaylistAccount: source => ({ source, version }),
         isCurrentPlaylistAccount: account => account.version === version,
       },
-      '@/store/songlist/state': {},
+      '@/store/songlist/state': detailState,
       '@/store/songlist/action': {},
       '@/store/user/state': { kg_subscribed_playlists: [{ id: 'global-kg-id', listid: 12, isFavorites: true }] },
       '@/utils': { deduplicationList: list => list, toNewMusicInfo: value => value },
@@ -378,7 +378,7 @@ const detailFixture = (read) => {
     },
     { global: {} }
   )
-  return { getListDetail, getListDetailAll, clearListDetailCache, markPlaylistDetailStale, needsPlaylistPageRebuild, getFreshPlaylistPrefix, capturePlaylistDetailRead, getPlaylistDetailGeneration, switchAccount: () => { version++ } }
+  return { getListDetail, getListDetailAll, clearListDetailCache, markPlaylistDetailStale, needsPlaylistPageRebuild, getFreshPlaylistPrefix, capturePlaylistDetailRead, getPlaylistDetailGeneration, applyCachedPlaylistMetadata, switchAccount: () => { version++ } }
 }
 
 test('forced playlist detail refresh requests the current page even when cached', async () => {
@@ -2899,6 +2899,96 @@ test('first QQ likes delta survives failed load retry but cannot leak after A→
   read.resolve({ list: [{ mid: '69' }] })
   await fresh
   assert.deepEqual(Array.from(local.state.tx_liked_song_ids), ['69'])
+})
+
+test('track metadata refresh is limited to explicit confirmed removal of the canonical first track', () => {
+  const { isFirstPlaylistTrackRemoved } = trackChangesFixture()
+  const first = playlistSong('1')
+  const second = playlistSong('2')
+  const last = playlistSong('3')
+  const base = { source: 'tx', listId: '12' }
+  assert.equal(isFirstPlaylistTrackRemoved(first, { ...base, removed: [first] }), false)
+  assert.equal(isFirstPlaylistTrackRemoved(first, { ...base, refreshMetadataIfFirstRemoved: true, removed: [second] }), false)
+  assert.equal(isFirstPlaylistTrackRemoved(first, { ...base, refreshMetadataIfFirstRemoved: true, removed: [last, first] }), true)
+  assert.equal(isFirstPlaylistTrackRemoved(last, { ...base, refreshMetadataIfFirstRemoved: true, removed: [last] }), true)
+})
+
+test('QQ first-track metadata uses only the owned directory and returns server cover including the empty-list count', async () => {
+  const calls = []
+  const q = harness()
+  const local = playlistStore(q, {
+    getUserPlaylists: async () => {
+      calls.push('directory')
+      return [{ id: '12', tid: 12, cover: 'custom-cover', songCount: 0 }]
+    },
+    getFavPlaylists: async () => { calls.push('collected'); return { list: [], total: 0 } },
+    getFavSongs: async () => { calls.push('tracks'); return { list: [] } },
+  })
+  const account = local.capturePlaylistAccount('tx')
+  const metadata = await local.refreshPlaylistDirectoryMetadata(account, 'tx__12')
+  assert.equal(metadata.cover, 'custom-cover')
+  assert.equal(metadata.total, 0)
+  assert.deepEqual(calls, ['directory'])
+  q.replace(payload('23456'))
+  assert.equal(await local.refreshPlaylistDirectoryMetadata(account, 'tx__12'), undefined)
+  assert.deepEqual(calls, ['directory'])
+})
+
+test('a later ordinary write does not lose the pending first-track directory refresh', async () => {
+  const q = harness()
+  const first = pause()
+  const called = pause()
+  let reads = 0
+  const local = playlistStore(q, {
+    getUserPlaylists: async () => {
+      if (++reads === 1) { called.resolve(); return first.promise }
+      return [{ id: '12', tid: 12, cover: 'next-cover', songCount: 1 }]
+    },
+  })
+  const account = local.capturePlaylistAccount('tx')
+  const metadata = local.refreshPlaylistDirectoryMetadata(account, '12')
+  await called.promise
+  assert.equal(local.commitPlatformTracksWrite(account, false), true)
+  assert.equal(reads, 1)
+  first.resolve([{ id: '12', tid: 12, cover: 'stale-cover', songCount: 2 }])
+  const result = await metadata
+  assert.equal(reads, 2)
+  assert.equal(result.cover, 'next-cover')
+  assert.equal(result.total, 1)
+})
+
+test('cancelled first-track metadata intent does not restart the directory after invalidation', async () => {
+  const q = harness()
+  const first = pause()
+  const called = pause()
+  let reads = 0
+  let visible = true
+  const local = playlistStore(q, {
+    getUserPlaylists: async () => { reads++; called.resolve(); return first.promise },
+  })
+  const account = local.capturePlaylistAccount('tx')
+  const metadata = local.refreshPlaylistDirectoryMetadata(account, '12', () => visible)
+  await called.promise
+  local.commitPlatformTracksWrite(account, false)
+  visible = false
+  first.resolve([])
+  assert.equal(await metadata, undefined)
+  assert.equal(reads, 1)
+})
+
+test('accepted directory cover and zero total remain in the matching warm playlist cache', () => {
+  const originalRows = []
+  const saved = {
+    source: 'tx', id: '12', list: originalRows, info: { img: 'old', name: 'Playlist' },
+    total: 5, page: 1, limit: 30, maxPage: 1,
+  }
+  const f = detailFixture(() => { throw new Error('unexpected track request') }, { listDetailInfo: saved })
+  f.applyCachedPlaylistMetadata('tx', 'tx__12', { cover: 'custom-cover', total: 0 })
+  f.applyCachedPlaylistMetadata('tx', '13', { cover: 'other', total: 9 })
+  assert.equal(saved.info.img, 'custom-cover')
+  assert.equal(saved.info.name, 'Playlist')
+  assert.equal(saved.total, 0)
+  assert.equal(saved.list, originalRows)
 })
 
 test('local playlist journal prevents a late read from resurrecting removals or discarding additions', async () => {
