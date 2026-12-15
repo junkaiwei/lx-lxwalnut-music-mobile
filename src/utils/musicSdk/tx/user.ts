@@ -514,6 +514,40 @@ export default {
     }
   },
 
+  async confirmLikedPlaylistBatch(
+    method: PlaylistWriteMethod,
+    batch: WriteTrack[],
+    snapshot: ReturnType<typeof captureQQSession>
+  ) {
+    const pageSize = 100
+    const ids = new Set<number>()
+    let total: number | undefined
+    try {
+      for (let page = 1; page <= 1000; page++) {
+        if (!isCurrentQQAccount(snapshot)) throw new QQAuthenticationError()
+        const result = await this.getFavSongs(page, pageSize)
+        if (!isCurrentQQAccount(snapshot)) throw new QQAuthenticationError()
+        if (!Array.isArray(result.list) || result.readbackTotal === undefined) return false
+        if (total !== undefined && total !== result.readbackTotal) return false
+        total = result.readbackTotal as number
+        for (const song of result.list) {
+          const id = positiveWireId(song.id)
+          if (!id || ids.has(id)) return false
+          ids.add(id)
+        }
+        if (ids.size > total || result.list.length > pageSize) return false
+        if (method === 'AddSonglist' && batch.every(track => ids.has(track.songId))) return true
+        if (ids.size === total) {
+          return method === 'DelSonglist' && batch.every(track => !ids.has(track.songId))
+        }
+        if (result.list.length !== pageSize) return false
+      }
+    } catch {
+      if (!isCurrentQQAccount(snapshot)) throw new QQAuthenticationError()
+    }
+    return false
+  },
+
   async writePlaylistTracks(
     method: PlaylistWriteMethod,
     listId: string,
@@ -538,6 +572,18 @@ export default {
     for (let offset = 0; offset < tracks.length; offset += 100) {
       if (!isCurrentQQAccount(snapshot)) throw new QQAuthenticationError()
       const batch = tracks.slice(offset, offset + 100)
+      const isLikedPlaylist = target.dirId === 201
+      const confirmBatch = () => isLikedPlaylist
+        ? this.confirmLikedPlaylistBatch(method, batch, snapshot)
+        : this.confirmPlaylistBatch(method, target.tid, batch, snapshot)
+      if (isLikedPlaylist && await confirmBatch()) {
+        if (!isCurrentQQAccount(snapshot)) throw new QQAuthenticationError()
+        confirmed += batch.length
+        confirmedIds.push(...batch.map(({ songId }) => String(songId)))
+        for (const track of batch) rememberQQTrackId(track.mid, track.songId)
+        playlistRequests.invalidate('tx', snapshot.accountVersion)
+        continue
+      }
       const payload = {
         comm: adding
           ? { ct: 11, cv: 14090008, v: 14090008, chid: '10003505', tmeAppID: 'qqmusic' }
@@ -563,7 +609,7 @@ export default {
       } catch (error) {
         if (error instanceof QQAuthenticationError) {
           failure = error
-        } else if (!(await this.confirmPlaylistBatch(method, target.tid, batch, snapshot))) {
+        } else if (!(await confirmBatch())) {
           failure = new Error(`${label}结果未确认；未自动重试`)
         }
       }
@@ -571,18 +617,24 @@ export default {
         const reply = body.req_0
         const data = reply?.data
         const retCode = data?.retCode
-        const explicitError = [body.code, reply?.code, retCode].find((code) => code != null && code !== 0)
-        if (explicitError !== undefined) {
+        const errorCodes = [body.code, reply?.code, retCode]
+        const errorIndex = errorCodes.findIndex((code) => code != null && code !== 0)
+        const explicitError = errorCodes[errorIndex]
+        if (errorIndex !== -1) {
+          const safeCode = (code: unknown) => typeof code === 'number' && Number.isSafeInteger(code) ? code : '-'
+          txLog.warn(
+            `playlist_write_rejected method=${method} target=${isLikedPlaylist ? 'liked' : 'playlist'} layer=${['outer', 'inner', 'retCode'][errorIndex]} outer=${safeCode(body.code)} inner=${safeCode(reply?.code)} retCode=${safeCode(retCode)}`
+          )
           failure = explicitError === 1000 || explicitError === 1001
             ? new QQAuthenticationError()
             : new Error(`${label}失败，错误码: ${explicitError}`)
-        } else if (retCode !== 0 || (adding && positiveWireId(data?.result?.dirId) !== target.dirId)) {
-          if (!(await this.confirmPlaylistBatch(method, target.tid, batch, snapshot))) {
+        } else if (isLikedPlaylist || retCode !== 0 || (adding && positiveWireId(data?.result?.dirId) !== target.dirId)) {
+          if (!(await confirmBatch())) {
             failure = new Error(`${label}结果未确认；未自动重试`)
           }
         }
       } else if (received) {
-        if (!(await this.confirmPlaylistBatch(method, target.tid, batch, snapshot))) {
+        if (!(await confirmBatch())) {
           failure = new Error(`${label}结果未确认；未自动重试`)
         }
       }
@@ -860,8 +912,27 @@ export default {
       const songs = data.songlist || []
       for (const song of songs) rememberQQTrackId(song.songmid || song.mid, song.id)
       const total = pickSongCount(data.dirinfo)
+      // An absent count must not look like an authoritatively empty favorite list.
+      const declaredCounts = [
+        data.total_song_num,
+        data.dirinfo?.total_song_num,
+        ...SONG_COUNT_KEYS.map(key => data.dirinfo?.[key]),
+      ].filter(value => value != null && value !== '')
+      const counts = declaredCounts.map(value =>
+        typeof value === 'number' || (typeof value === 'string' && /^\d+$/.test(value))
+          ? Number(value)
+          : NaN
+      )
+      const directory = data.dirinfo?.dirid ?? data.dirinfo?.dirId
+      const readbackTotal = Array.isArray(data.songlist) &&
+        (data.retCode == null || data.retCode === 0) &&
+        (directory == null || Number(directory) === 201) &&
+        counts.length && counts.every(count => Number.isSafeInteger(count) && count >= 0 && count === counts[0])
+        ? counts[0]
+        : undefined
 
       return {
+        readbackTotal,
         list: songs.map((song: any) => ({
           id: song.id,
           mid: String(song.id),
