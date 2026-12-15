@@ -536,7 +536,7 @@ export default {
         param: {
           ...target,
           bFmtUtf8: true,
-          v_songInfo: tracks.map(({ songId }) => ({ songId, songType: 0 })),
+          v_songInfo: tracks.map(({ songId }) => ({ songId, songType: 13 })),
         },
       },
     }

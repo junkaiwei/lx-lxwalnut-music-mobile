@@ -970,7 +970,7 @@ for (const [source, cookie, expectedType, loginSource] of [
             const { dirId, tid, v_songInfo } = body.req_0.param
             assert.equal(dirId, 201)
             assert.equal(tid, 99)
-            assert.equal(JSON.stringify(v_songInfo), '[{"songId":42,"songType":0}]')
+            assert.equal(JSON.stringify(v_songInfo), '[{"songId":42,"songType":13}]')
             remoteLiked = body.req_0.method === 'AddSonglist'
             data = { retCode: 0, result: { dirId: 201 } }
             break
@@ -1369,7 +1369,7 @@ test('QQ refuses to write an unresolved or unowned target', async () => {
 for (const [method, countField, write] of [
   ['AddSonglist', 'resolvedCount', (user, mids) => user.addSongToPlaylist('12', mids)],
   ['DelSonglist', 'removedCount', (user, mids) => user.removeSongFromPlaylist('12', mids)],
-]) test(`QQ ${method} sends all entries in one request, including duplicates, with songType 0`, async () => {
+]) test(`QQ ${method} sends all entries in one request, including duplicates, with songType 13`, async () => {
   const { user } = pendingPlaylistWrite(harness())
   user.getUserPlaylists = async () => [{ id: '12', tid: 12, dirid: 10 }]
   const requests = []
@@ -1384,7 +1384,7 @@ for (const [method, countField, write] of [
   assert.equal(result.failedCount, 0)
   assert.equal(requests.length, 1)
   assert.equal(requests[0].req_0.method, method)
-  assert.deepEqual(requests[0].req_0.param.v_songInfo, mids.map(id => ({ songId: Number(id), songType: 0 })))
+  assert.deepEqual(requests[0].req_0.param.v_songInfo, mids.map(id => ({ songId: Number(id), songType: 13 })))
   assert.deepEqual(requests[0].comm, method === 'AddSonglist'
     ? { ct: 11, cv: 14090008, v: 14090008, chid: '10003505', tmeAppID: 'qqmusic' }
     : { ct: 24, cv: 1800 })
@@ -1410,7 +1410,7 @@ test('QQ add uses the upstream exact title/artist fallback after retrying the MI
     'missing-mid': { name: 'same title', singer: 'same artist' },
   })
   assert.deepEqual(lookups, ['missing-mid', 'missing-mid'])
-  assert.deepEqual(writes[0].req_0.param.v_songInfo, [{ songId: 200, songType: 0 }])
+  assert.deepEqual(writes[0].req_0.param.v_songInfo, [{ songId: 200, songType: 13 }])
   assert.deepEqual(JSON.parse(JSON.stringify(result.fixedSongs)), [{ oldMid: 'missing-mid', fix }])
 })
 
@@ -1455,7 +1455,7 @@ for (const like of [true, false]) {
       requests.push(req_0.method)
       assert.equal(req_0.param.dirId, 201)
       assert.equal(req_0.param.tid, 12)
-      assert.equal(req_0.param.v_songInfo[0].songType, 0)
+      assert.equal(req_0.param.v_songInfo[0].songType, 13)
       return { code: 0, req_0: { code: 0, data: { retCode: 0, ...(like && { result: { dirId: 201 } }) } } }
     }
     assert.equal(await user.likeSong('200', like), true)
