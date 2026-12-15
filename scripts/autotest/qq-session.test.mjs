@@ -335,6 +335,8 @@ const load = (path, mocks, globals = {}, extra = '') => {
   })
   assert.deepEqual(module.diagnostics, [])
   const exports = {}
+  if (path === 'src/utils/musicSdk/tx/user.ts' && !Object.hasOwn(mocks, '@/store/user/state'))
+    mocks = { '@/store/user/state': load('src/store/user/state.ts', {}), ...mocks }
   runInNewContext(
     module.outputText,
     {
@@ -1287,16 +1289,19 @@ test('deleting or uncollecting a QQ playlist updates the intended group and noti
   assert.equal(local.events.length, 2)
 })
 
-const pendingPlaylistWrite = (q) => {
+const pendingPlaylistWrite = (q, { state, requests } = {}) => {
   const sent = pause()
   const reply = pause()
   const calls = []
+  let directoryReads = 0
   const log = { warn() {}, error() {} }
   const { default: user } = load('src/utils/musicSdk/tx/user.ts', {
-    '@/core/platformPlaylistRequests': playlistRequestModule,
+    '@/core/platformPlaylistRequests': requests ?? playlistRequestModule,
+    ...(state && { '@/store/user/state': { __esModule: true, default: state } }),
     '../../request': {
       httpFetch: (_, { body }) => {
         if (body.req_0.method === 'GetPlaylistByUin') {
+          directoryReads++
           return {
             promise: Promise.resolve({
               statusCode: 200,
@@ -1322,7 +1327,7 @@ const pendingPlaylistWrite = (q) => {
     './qqAuthRequest': {},
     './musicSearch': {},
   }, { setTimeout })
-  return { user, sent, reply, calls }
+  return { user, sent, reply, calls, directoryReads: () => directoryReads }
 }
 
 const writeReply = (businessCode = 0, method = '') => ({
@@ -1649,19 +1654,19 @@ test('Mine and add-song demand load only the current platform; same-account rene
     '@/utils/log': { log: { warn() {} } },
   })
   slot = 'mine'
-  useLoad('tx', false, true)
+  useLoad('tx', { active: false, includeExtras: true })
   await tick()
   assert.deepEqual(calls, [])
-  useLoad('tx', true, true)
+  useLoad('tx', { includeExtras: true })
   await tick()
   assert.deepEqual(calls, ['tx-owned', 'tx-collected'])
   assert.equal(local.state.tx_subscribed_playlists.length, 2)
   await q.run('hourly')
   for (const config of local.config) config(['common.tx_cookie'])
-  useLoad('tx', true, true)
+  useLoad('tx', { includeExtras: true })
   await tick()
   assert.equal(calls.length, 2)
-  useLoad('kg', true)
+  useLoad('kg')
   await tick()
   assert.deepEqual(calls, ['tx-owned', 'tx-collected', 'kg'])
   assert.equal(local.state.kg_subscribed_playlists.length, 2)
@@ -2232,4 +2237,168 @@ test('NetEase same-account rotation accepts a successful write without repeating
   pending.resolve(wyOk)
   assert.equal((await write).code, 200)
   assert.deepEqual(cookies, ['MUSIC_U=account-a'])
+})
+
+test('a business-loaded owned QQ directory is reused by the SDK, and a song write only invalidates its scoped read', async () => {
+  const q = harness()
+  let owned = [{ id: '12', tid: 12, dirid: 10, isCollected: false }]
+  let albumReply
+  let likesReply
+  const local = playlistStore(q, {
+    getUserPlaylists: async () => owned,
+    getFavPlaylists: async () => ({ list: [{ id: '13', tid: 13, dirid: 80, isCollected: true }], total: 1 }),
+    getAllFavAlbums: () => albumReply?.promise ?? Promise.resolve([]),
+    getFavSongs: () => likesReply?.promise ?? Promise.resolve({ list: [], hasMore: false }),
+  })
+  await local.refreshPlatformPlaylists('tx')
+  const sdk = pendingPlaylistWrite(q, local)
+  const version = local.capturePlaylistAccount('tx')
+  const write = sdk.user.addSongToPlaylist('12', ['200'])
+  assert.equal((await sdk.sent.promise).req_0.param.dirId, 10)
+  assert.equal(sdk.directoryReads(), 0)
+  const playlistsReply = pause()
+  owned = playlistsReply.promise
+  albumReply = pause()
+  likesReply = pause()
+  const refreshing = [
+    local.refreshPlatformPlaylists('tx'),
+    local.refreshPlatformAlbums('tx'),
+    local.refreshPlatformFavoriteSongs(version),
+  ]
+  await tick()
+  sdk.reply.resolve(writeReply(0, 'AddSonglist'))
+  const result = await write
+  assert.equal(result.success, true)
+  assert.equal(result.isLikedPlaylist, false)
+  assert.equal(local.commitPlatformTracksWrite(version, result.isLikedPlaylist), true)
+  playlistsReply.resolve([{ id: '99', isCollected: false }])
+  albumReply.resolve([{ id: 'keep-album' }])
+  likesReply.resolve({ list: [{ mid: 'keep-like' }], hasMore: false })
+  await Promise.all(refreshing)
+  assert.deepEqual(Array.from(local.state.tx_subscribed_playlists, (p) => p.id), ['tx__12', 'tx__13'])
+  assert.deepEqual(Array.from(local.state.tx_subscribed_albums, (p) => p.id), ['keep-album'])
+  assert.deepEqual(Array.from(local.state.tx_liked_song_ids), ['keep-like'])
+})
+
+test('QQ ownership falls back to the authenticated directory for a missing, collected or previous-account cache entry', async () => {
+  for (const mode of ['missing', 'collected', 'previous-account']) {
+    const q = harness()
+    const local = playlistStore(q, {
+      getUserPlaylists: async () => mode === 'missing' ? [] : [
+        { id: '12', tid: 12, dirid: 55, isCollected: mode === 'collected' },
+      ],
+    })
+    await local.refreshPlatformPlaylists('tx')
+    if (mode === 'previous-account') q.replace(payload('22222'))
+    const sdk = pendingPlaylistWrite(q, local)
+    const write = sdk.user.addSongToPlaylist('12', ['200'])
+    assert.equal((await sdk.sent.promise).req_0.param.dirId, 10)
+    assert.equal(sdk.directoryReads(), 1)
+    sdk.reply.resolve(writeReply(0, 'AddSonglist'))
+    assert.equal((await write).success, true)
+  }
+})
+
+test('QQ like uses the verified owning directory without looking it up twice', async () => {
+  const q = harness()
+  const local = playlistStore(q, {
+    getUserPlaylists: async () => [{ id: '12', tid: 12, dirid: 201, isCollected: false }],
+  })
+  await local.refreshPlatformPlaylists('tx')
+  const sdk = pendingPlaylistWrite(q, local)
+  const request = sdk.user.likeSong('200', true)
+  const { req_0 } = await sdk.sent.promise
+  assert.equal(req_0.param.dirId, 201)
+  assert.equal(req_0.param.tid, 12)
+  assert.equal(sdk.directoryReads(), 0)
+  sdk.reply.resolve({
+    statusCode: 200,
+    body: { code: 0, req_0: { code: 0, data: { retCode: 0, result: { dirId: 201 } } } },
+  })
+  assert.equal(await request, true)
+})
+
+test('QQ ensure recognizes cold-created and empty complete results, not just a nonempty array', async () => {
+  const q = harness()
+  let createdCalls = 0
+  let favCalls = 0
+  const local = playlistStore(q, {
+    getUserPlaylists: async () => { createdCalls++; return [] },
+    getFavPlaylists: async () => { favCalls++; return { list: [], total: 0 } },
+  })
+  await local.refreshPlatformPlaylists('tx', undefined, true)
+  await local.ensurePlatformPlaylists('tx', true)
+  assert.deepEqual([createdCalls, favCalls], [1, 0])
+  const detail = local.ensurePlatformPlaylists('tx')
+  assert.equal(local.ensurePlatformPlaylists('tx'), detail)
+  await detail
+  await local.ensurePlatformPlaylists('tx')
+  assert.deepEqual([createdCalls, favCalls], [2, 1])
+  await local.refreshPlatformPlaylists('tx')
+  assert.deepEqual([createdCalls, favCalls], [3, 2])
+  q.replace(payload('33333'))
+  for (const config of local.config) config(['common.tx_cookie'])
+  await local.ensurePlatformPlaylists('tx')
+  assert.deepEqual([createdCalls, favCalls], [4, 3])
+})
+
+test('QQ directory confirmation, not a stale display flag, scopes direct writes to the likes refresh', async () => {
+  const q = harness()
+  const lateLikes = pause()
+  let likesRequests = 0
+  const local = playlistStore(q, {
+    getFavSongs: () => ++likesRequests === 1
+      ? Promise.resolve({ list: [], hasMore: false })
+      : lateLikes.promise,
+  })
+  const sdk = pendingPlaylistWrite(q, local)
+  sdk.user.getUserPlaylists = async () => [
+    { id: '12', tid: 12, dirid: '201', isCollected: false },
+  ]
+  const account = local.capturePlaylistAccount('tx')
+  await local.refreshPlatformFavoriteSongs(account)
+  const refreshing = local.refreshPlatformFavoriteSongs(account)
+  const operation = sdk.user.removeSongFromPlaylist('12', ['200'])
+  assert.equal((await sdk.sent.promise).req_0.param.dirId, 201)
+  sdk.reply.resolve(writeReply(0, 'DelSonglist'))
+  const result = await operation
+  assert.equal(result.isLikedPlaylist, true)
+  assert.equal(local.commitPlatformTracksWrite(account, result.isLikedPlaylist), true)
+  lateLikes.resolve({ list: [{ mid: 'stale-like' }], hasMore: false })
+  await refreshing
+  assert.equal(local.state.tx_liked_song_ids.has('stale-like'), false)
+  assert.equal(likesRequests, 2)
+})
+
+test('actual QQ creation, deletion and collection SDK + business commits preserve other in-flight startup reads', async () => {
+  for (const method of ['AddPlaylist', 'DelPlaylist', 'CancelFavPlaylist']) {
+    const q = harness()
+    const albums = pause()
+    const likes = pause()
+    let sdk
+    const local = playlistStore(q, {
+      getAllFavAlbums: () => albums.promise,
+      getFavSongs: () => likes.promise,
+      createPlaylist: (...args) => sdk.user.createPlaylist(...args),
+      deletePlaylist: (...args) => sdk.user.deletePlaylist(...args),
+      favPlaylist: (...args) => sdk.user.favPlaylist(...args),
+    })
+    sdk = pendingPlaylistWrite(q, local)
+    const account = local.capturePlaylistAccount('tx')
+    const refreshing = [
+      local.refreshPlatformFavoriteSongs(account),
+      local.refreshPlatformAlbums('tx', account),
+    ]
+    const write = method === 'AddPlaylist'
+      ? local.createPlatformPlaylist(account, 'new', (error) => { throw error })
+      : local.deletePlatformPlaylist(account, { id: '12', dirid: 10 }, method === 'CancelFavPlaylist')
+    assert.equal((await sdk.sent.promise).req_0.method, method)
+    sdk.reply.resolve(writeReply(0, method))
+    assert.equal(await write, true)
+    albums.resolve([{ id: 'album-after-write' }])
+    likes.resolve({ list: [{ mid: 'like-after-write' }], hasMore: false })
+    await Promise.all(refreshing)
+    assert.deepEqual(Array.from(local.state.tx_subscribed_albums, (p) => p.id), ['album-after-write'])
+    assert.deepEqual(Array.from(local.state.tx_liked_song_ids), ['like-after-write'])
+  }
 })

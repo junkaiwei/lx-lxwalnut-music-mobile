@@ -332,9 +332,7 @@ export default forwardRef<OnlineListType, OnlineListProps>(
           txUserApi
             .removeSongFromPlaylist(playlistId, songMids)
             .then((result) => {
-              const likes = userState.tx_subscribed_playlists.some(
-                (p) => p.dirid === 201 && String(p.tid) === playlistId
-              )
+              const likes = result.isLikedPlaylist
               if (
                 !commitPlatformTracksWrite(account, likes, () => {
                   if (likes) result.confirmedIds.forEach(removeTxLikedSong)

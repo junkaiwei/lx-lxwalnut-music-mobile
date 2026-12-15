@@ -222,11 +222,10 @@ export default memo(
       kg: kgAccount,
     }
     const activeAccount = source === 'local' ? null : accountMap[source]
-    const accountVersion = useOnDemandPlatformPlaylists(
-      source,
-      isOnlinePlaylistNav(navActiveId),
-      true
-    )
+    const accountVersion = useOnDemandPlatformPlaylists(source, {
+      active: isOnlinePlaylistNav(navActiveId),
+      includeExtras: true,
+    })
 
     const statFav = source === 'local' ? loveCount : platformData.favCount
     const statLists =

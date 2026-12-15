@@ -41,6 +41,7 @@ export const playlistPlatformName = {
 } as const
 
 const platforms: PlaylistPlatform[] = ['wy', 'tx', 'kg']
+const loadedPlaylists = new Map<PlaylistPlatform, { version: number; full: boolean }>()
 const loadedLikes = new Map<PlaylistPlatform, number>()
 const cookieKeys = {
   wy: 'common.wy_cookie',
@@ -69,6 +70,7 @@ export const observePlatformPlaylistAccounts = () => {
       if (previous === version) continue
       versions.set(source, version)
       playlistRequests.invalidate(source, previous)
+      loadedPlaylists.delete(source)
       loadedLikes.delete(source)
       resetPlatformPlaylistDetail(source)
       switch (source) {
@@ -83,6 +85,7 @@ export const observePlatformPlaylistAccounts = () => {
         case 'tx':
           setTxLikedSongs([])
           setTxSubscribedAlbums([])
+          userState.tx_playlist_account_version = null
           setTxSubscribedPlaylists([])
           break
         case 'kg':
@@ -152,12 +155,14 @@ export const refreshPlatformPlaylists = (
             qqCreatedOnly ? [] : getQQCollectedPlaylists(isFresh),
           ])
           const lists = [...created, ...collected].map((p) => ({ ...p, id: 'tx__' + p.id }))
-          return () =>
+          return () => {
+            userState.tx_playlist_account_version = account.version
             setTxSubscribedPlaylists(
               qqCreatedOnly
                 ? [...lists, ...userState.tx_subscribed_playlists.filter((p) => p.isCollected)]
                 : lists
             )
+          }
         }
         case 'kg': {
           const result = await getKgUserPlaylists(cookie)
@@ -170,10 +175,31 @@ export const refreshPlatformPlaylists = (
         }
       }
     },
-    (apply) => apply?.(),
+    (apply) => {
+      if (!apply) return
+      const current = loadedPlaylists.get(source)
+      loadedPlaylists.set(source, {
+        version: account.version,
+        full: !qqCreatedOnly || (current?.version === account.version && current.full),
+      })
+      apply()
+    },
     'playlists',
     qqCreatedOnly
   )
+}
+
+export const ensurePlatformPlaylists = (
+  source: PlaylistPlatform,
+  createdOnly = false,
+  account = capturePlaylistAccount(source)
+) => {
+  const status = loadedPlaylists.get(source)
+  if (
+    !isCurrentPlaylistAccount(account) ||
+    (status?.version === account.version && (createdOnly || status.full))
+  ) return Promise.resolve()
+  return refreshPlatformPlaylists(source, account, createdOnly)
 }
 
 export const refreshPlatformFavoriteSongs = (account: PlaylistAccount) => {

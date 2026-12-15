@@ -93,7 +93,7 @@ export default ({
   const txPlaylists = useTxSubscribedPlaylists()
   const kgPlaylists = useKgSubscribedPlaylists()
   const uid = useWyUid()
-  useOnDemandPlatformPlaylists(playlistType)
+  useOnDemandPlatformPlaylists(playlistType, { createdOnly: true })
 
   const allList = useMemo(() => {
     if (playlistType === 'wy') {

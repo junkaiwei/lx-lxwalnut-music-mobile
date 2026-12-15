@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import state from './state'
 import { capturePlaylistAccount } from '@/core/platformPlaylistSession'
-import { refreshPlatformLibrary, refreshPlatformPlaylists } from '@/core/platformPlaylists'
+import { refreshPlatformLibrary, ensurePlatformPlaylists } from '@/core/platformPlaylists'
 import { type PlaylistPlatform } from '@/core/platformPlaylistRequests'
 import { useSettingValue } from '@/store/setting/hook'
 import { log } from '@/utils/log'
@@ -9,8 +9,7 @@ import { getQQLikedSongKey, resolveQQTrack, type QQTrackInput } from '@/utils/mu
 
 export const useOnDemandPlatformPlaylists = (
   source: PlaylistPlatform | 'local',
-  active = true,
-  includeExtras = false
+  { active = true, includeExtras = false, createdOnly = false } = {}
 ) => {
   useSettingValue('common.wy_cookie')
   useSettingValue('common.tx_cookie')
@@ -18,11 +17,13 @@ export const useOnDemandPlatformPlaylists = (
   const version = source === 'local' ? -1 : capturePlaylistAccount(source).version
   useEffect(() => {
     if (!active || source === 'local') return
-    const load = includeExtras ? refreshPlatformLibrary : refreshPlatformPlaylists
-    void load(source).catch((error: unknown) => {
+    const request = includeExtras
+      ? refreshPlatformLibrary(source)
+      : ensurePlatformPlaylists(source, createdOnly)
+    void request.catch((error: unknown) => {
       log.warn('LIBRARY playlist_refresh_failed platform=' + source + ' reason=' + String(error))
     })
-  }, [source, version, active, includeExtras])
+  }, [source, version, active, includeExtras, createdOnly])
   return version
 }
 

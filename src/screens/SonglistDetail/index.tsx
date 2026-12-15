@@ -14,7 +14,7 @@ import ActionBar from './ActionBar'
 import syncSourceList from '@/core/syncSourceList'
 import {
   commitPlaylistWrite,
-  refreshPlatformPlaylists,
+  ensurePlatformPlaylists,
   removePlatformPlaylistFromStore,
 } from '@/core/platformPlaylists'
 import { capturePlaylistAccount, isCurrentPlaylistAccount } from '@/core/platformPlaylistSession'
@@ -162,8 +162,8 @@ const ListHeader = ({
 
   useEffect(() => {
     if (!showSubscribe || info.source !== 'tx') return
-    void refreshPlatformPlaylists('tx').catch(() => {})
-  }, [showSubscribe, info.source, info.id, txAccountVersion])
+    void ensurePlatformPlaylists('tx').catch(() => {})
+  }, [showSubscribe, info.source, txAccountVersion])
 
   const toggleSubscribe = useCallback(() => {
     const newSubState = !isSubscribed

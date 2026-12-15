@@ -180,10 +180,7 @@ export default forwardRef<MusicMultiAddModalType, MusicMultiAddModalProps>(({ on
         .addSongToPlaylist(toListId, songMids, 0, songMeta)
         .then((res: any) => {
           if (!isCurrentPlaylistAccount(account)) return
-          console.log(
-            `[TX_BATCH_ADD] event=api_resolved | submitted=${res?.resolvedCount ?? '?'} failed=${res?.failedCount ?? '?'} fixed=${res?.fixedSongs?.length ?? 0}`
-          )
-          const likes = listInfo.dirid === 201
+          const likes = res.isLikedPlaylist
           const failedCount = Number(res?.failedCount ?? 0)
           const resolvedCount = Number(res?.resolvedCount ?? songMids.length)
           const fixedSongs = res?.fixedSongs ?? []
@@ -207,9 +204,6 @@ export default forwardRef<MusicMultiAddModalType, MusicMultiAddModalProps>(({ on
               )
             }
           }
-          console.log(
-            `[TX_BATCH_ADD] event=ui_done | write_ok toastResolved=${resolvedCount} toastFailed=${failedCount} toastFixed=${fixedCount}`
-          )
           toast(
             failedCount > 0
               ? `已添加 ${resolvedCount} 首，${failedCount} 首未确认添加${fixedCount > 0 ? `，已自动修复 ${fixedCount} 首过期歌曲ID` : ''}`

@@ -215,15 +215,14 @@ export default forwardRef<MusicAddModalType, MusicAddModalProps>(({ onAdded }, r
         return
       }
 
-      const targetLikes = listInfo.dirid === 201
       if (isMove) {
         const sourcePlaylistId = fromListId.replace('tx__', '')
         txApi
           .addSongToPlaylist(toListId, [String(songMid)])
           .then((result) => {
             if (
-              !commitPlatformTracksWrite(account, targetLikes, () => {
-                if (targetLikes) result.confirmedIds.forEach(addTxLikedSong)
+              !commitPlatformTracksWrite(account, result.isLikedPlaylist, () => {
+                if (result.isLikedPlaylist) result.confirmedIds.forEach(addTxLikedSong)
               })
             )
               return
@@ -233,9 +232,7 @@ export default forwardRef<MusicAddModalType, MusicAddModalProps>(({ onAdded }, r
           })
           .then((result) => {
             if (!result) return
-            const likes = userState.tx_subscribed_playlists.some(
-              (p) => p.dirid === 201 && String(p.tid) === sourcePlaylistId
-            )
+            const likes = result.isLikedPlaylist
             if (
               !commitPlatformTracksWrite(account, likes, () => {
                 if (likes) result.confirmedIds.forEach(removeTxLikedSong)
@@ -259,8 +256,8 @@ export default forwardRef<MusicAddModalType, MusicAddModalProps>(({ onAdded }, r
           .addSongToPlaylist(toListId, [String(songMid)])
           .then((result) => {
             if (
-              !commitPlatformTracksWrite(account, targetLikes, () => {
-                if (targetLikes) result.confirmedIds.forEach(addTxLikedSong)
+              !commitPlatformTracksWrite(account, result.isLikedPlaylist, () => {
+                if (result.isLikedPlaylist) result.confirmedIds.forEach(addTxLikedSong)
               })
             )
               return
