@@ -350,6 +350,101 @@ const load = (path, mocks, globals = {}, extra = '') => {
   return exports
 }
 
+const detailResult = (ids, page = 1, total = ids.length, limit = 30) => ({
+  list: ids.map(id => ({ id })), total, page, limit,
+})
+const detailFixture = (read, onUpdated = () => {}) => {
+  let version = 1
+  const { getListDetail, getListDetailAll, clearListDetailCache, notifyPlaylistDetailChanged } = load(
+    'src/core/songlist.ts',
+    {
+      './platformPlaylistSession': {
+        capturePlaylistAccount: source => ({ source, version }),
+        isCurrentPlaylistAccount: account => account.version === version,
+      },
+      '@/store/songlist/state': {},
+      '@/store/songlist/action': {},
+      '@/utils': { deduplicationList: list => list, toNewMusicInfo: value => value },
+      '@/utils/musicSdk': Object.fromEntries(['wy', 'tx', 'kg'].map(source => [
+        source, { songList: { getListDetail: (id, page) => read(source, id, page) } },
+      ])),
+      '@/utils/debugLog': { logListHead() {} },
+    },
+    { global: { app_event: { playlist_updated: onUpdated } } }
+  )
+  return { getListDetail, getListDetailAll, clearListDetailCache, notifyPlaylistDetailChanged, switchAccount: () => { version++ } }
+}
+
+test('forced playlist detail refresh requests the current page even when cached', async () => {
+  let calls = 0
+  const f = detailFixture(async () => detailResult([++calls]))
+  assert.equal((await f.getListDetail('12', 'tx', 1)).list[0].id, 1)
+  assert.equal((await f.getListDetail('12', 'tx', 1, true)).list[0].id, 2)
+  assert.equal(calls, 2)
+  assert.equal((await f.getListDetailAll('tx', '12', true))[0].id, 3)
+})
+
+test('playlist write invalidates once before the online detail and local replica share the new request', async () => {
+  for (const source of ['wy', 'tx', 'kg']) {
+    let calls = 0
+    let replica, ui
+    const f = detailFixture(async () => detailResult([++calls]), ({ source, listId }) => {
+      replica = f.getListDetailAll(source, listId)
+      ui = f.getListDetail(source + '__' + listId, source, 1)
+    })
+    await f.getListDetail('12', source, 1)
+    f.notifyPlaylistDetailChanged({ source, listId: '12' })
+    const manual = f.getListDetail('12', source, 1, true)
+    assert.equal((await manual).list[0].id, 2)
+    assert.equal((await replica)[0].id, 2)
+    assert.equal((await ui).list[0].id, 2)
+    assert.equal(calls, 2)
+  }
+})
+
+test('force refresh can replace a passive request but coalesces with the same forced refresh', async () => {
+  const first = pause()
+  const second = pause()
+  let calls = 0
+  const f = detailFixture(() => [first, second][calls++].promise)
+  const passive = f.getListDetail('12', 'wy', 1)
+  const stale = assert.rejects(passive, /已失效/)
+  const newer = f.getListDetail('12', 'wy', 1, true)
+  const all = f.getListDetailAll('wy', '12', true)
+  assert.equal(calls, 2)
+  second.resolve(detailResult([2]))
+  assert.equal((await newer).list[0].id, 2)
+  assert.equal((await all)[0].id, 2)
+  first.resolve(detailResult([1]))
+  await stale
+})
+
+test('account changes and writes invalidate in-flight detail and cannot mix snapshots across pages', async () => {
+  for (const changed of ['account', 'write']) {
+    const oldSecond = pause()
+    const secondStarted = pause()
+    const ids = Array.from({ length: 30 }, (_, i) => i + 1)
+    const seen = []
+    const f = detailFixture(async (_source, _id, page) => {
+      seen.push(page)
+      if (seen.length === 1) return detailResult(ids, 1, 31)
+      if (seen.length === 2) { secondStarted.resolve(); return oldSecond.promise }
+      return detailResult([99])
+    })
+    const old = f.getListDetailAll('tx', '12')
+    await secondStarted.promise
+    assert.deepEqual(seen, [1, 2])
+    const stale = assert.rejects(old, /已失效/)
+    if (changed === 'account') f.switchAccount()
+    else f.clearListDetailCache('tx', 'tx__12')
+    const fresh = f.getListDetailAll('tx', '12')
+    oldSecond.resolve(detailResult([31], 2, 31))
+    await stale
+    assert.deepEqual(Array.from(await fresh, song => song.id), [99])
+    assert.deepEqual(seen, [1, 2, 1])
+  }
+})
+
 const businessAccess = (q) => {
   const value = load('src/utils/musicSdk/tx/qqSessionAccess.ts', {
     '@/store/setting/state': { setting: { 'common.tx_cookie': q.get() } },
@@ -1444,6 +1539,43 @@ test('QQ playlist write rejected by the server after renewal is not replayed', a
 
 const tick = () => new Promise((resolve) => setImmediate(resolve))
 
+test('a newer playlist write is not dropped while the bound local replica is refreshing', async () => {
+  const list = { id: 'local', source: 'tx', sourceListId: '12' }
+  const first = pause()
+  const applied = []
+  const events = new Map()
+  let calls = 0
+  const mockSync = async (_list, reuse, canApply) => {
+    assert.equal(reuse, true)
+    const call = ++calls
+    if (call === 1) await first.promise
+    if (canApply()) applied.push(call)
+  }
+  const init = load('src/core/init/common.ts', {
+    '@/store/player/state': { musicInfo: { pic: '' } },
+    '@/components/common/ImageBackground': {},
+    '@/core/common': {},
+    '@/utils/nativeModules/utils': {},
+    '@/core/platformPlaylists': { initPlatformUserData() {} },
+    '@/store/list/state': { userList: [list] },
+    '@/core/syncSourceList': { __esModule: true, default: mockSync, getSourceListIdentity: (_source, id) => id },
+    '@/core/songlist': { isSamePlaylistDetail: (_source, a, b) => a === b },
+    '@/core/platformPlaylistSession': { capturePlaylistAccount: source => ({ source }), isCurrentPlaylistAccount: () => true },
+    '@/utils/log': { log: { error() {} } },
+    '@/utils/nativeModules/musicRecognition': {},
+  }, { global: { state_event: { on() {} }, app_event: { on: (key, cb) => events.set(key, cb) } } }).default
+  await init({})
+  const write = events.get('playlist_updated')
+  write({ source: 'tx', listId: '12' })
+  write({ source: 'tx', listId: '12' })
+  write({ source: 'tx', listId: '12' })
+  first.resolve()
+  await tick()
+  assert.equal(calls, 2)
+  assert.deepEqual(applied, [2])
+})
+
+
 test('Mine and add-song demand load only the current platform; same-account renewal does not reload', async () => {
   const settings = {
     'common.wy_cookie': 'MUSIC_U=test',
@@ -1741,6 +1873,8 @@ test('foreground cold boot keeps the original QQ preload scope without blocking 
       '@/core/platformPlaylists': local,
       '@/store/list/state': {},
       '@/core/syncSourceList': {},
+      '@/core/songlist': {},
+      '@/core/platformPlaylistSession': {},
       '@/utils/log': {},
       '@/utils/nativeModules/musicRecognition': {},
     },
