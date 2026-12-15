@@ -49,7 +49,7 @@ import { addWySubscribedPlaylist, addTxSubscribedPlaylist } from '@/store/user/a
 import { COMPONENT_IDS } from '@/config/constant'
 import { type DetailInfo } from './state'
 import songlistState from '@/store/songlist/state'
-import { getListDetail } from '@/core/songlist'
+import { getListDetail, isSamePlaylistDetail } from '@/core/songlist'
 import { SOURCE_BRAND_COLORS } from '@/config/constant'
 import { usePlayerMusicInfo } from '@/store/player/hook.ts'
 import MusicInfoOnline = LX.Music.MusicInfoOnline
@@ -498,12 +498,12 @@ export default ({
   )
 
   const refreshList = useCallback(
-    (isRefresh = false) => {
+    (isRefresh = false, reuseDetail = false) => {
       console.log(
         `[LIST][load] detail_page_refresh_triggered source=${info.source} id=${info.id} isRefresh=${isRefresh}`
       )
       musicListRef.current
-        ?.loadList(info.source, info.id, isRefresh)
+        ?.loadList(info.source, info.id, isRefresh, reuseDetail)
         .then((detail) => {
           setDetailInfo((prev) => ({ ...detail, imgUrl: detail.imgUrl || prev.imgUrl }))
         })
@@ -561,6 +561,7 @@ export default ({
     const normalizeId = (id: string) =>
       id.toString().replace('kg__', '').replace('collection_', '').replace('id_', '')
 
+    let refreshTimer: ReturnType<typeof setTimeout> | undefined
     const handlePlaylistUpdate = ({
       source,
       listId,
@@ -570,18 +571,26 @@ export default ({
       listId: string
       addedSong?: any
     }) => {
-      if (info.source === source && normalizeId(info.id) === normalizeId(listId)) {
+      if (info.source !== source) return
+      const reuseDetail = isSamePlaylistDetail(info.source, info.id, listId)
+      if (reuseDetail || normalizeId(info.id) === normalizeId(listId)) {
         if (addedSong) {
           musicListRef.current?.addSongToList(addedSong)
         } else {
-          setTimeout(() => {
-            refreshList(true)
+          if (refreshTimer != null) clearTimeout(refreshTimer)
+          const account = source === 'wy' || source === 'tx' || source === 'kg'
+            ? capturePlaylistAccount(source)
+            : undefined
+          refreshTimer = setTimeout(() => {
+            if (account && !isCurrentPlaylistAccount(account)) return
+            refreshList(true, reuseDetail)
           }, 100)
         }
       }
     }
     global.app_event.on('playlist_updated', handlePlaylistUpdate)
     return () => {
+      if (refreshTimer != null) clearTimeout(refreshTimer)
       global.app_event.off('playlist_updated', handlePlaylistUpdate)
     }
   }, [info.id, info.source, refreshList, useLocalData])

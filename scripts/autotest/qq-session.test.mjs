@@ -32,8 +32,9 @@ const pause = () => {
   return { promise, resolve, reject }
 }
 
-const harness = ({ original = payload(), verify = async () => ({ name: 'test' }), renew } = {}) => {
+const harness = ({ original = payload(), verify = async () => ({ name: 'test' }), renew, loginSource } = {}) => {
   let saved = original
+  let source = loginSource
   let time = NOW
   const writes = []
   const statuses = []
@@ -41,6 +42,7 @@ const harness = ({ original = payload(), verify = async () => ({ name: 'test' })
   const session = createQQSession({
     now: () => time,
     getCookie: () => saved,
+    getLoginSource: () => source,
     writeCookie: (cookie) => {
       writes.push(cookie)
       saved = cookie
@@ -68,6 +70,7 @@ const harness = ({ original = payload(), verify = async () => ({ name: 'test' })
       session.observe()
     },
     get: () => saved,
+    setLoginSource: (value) => { source = value; session.observe() },
   }
 }
 
@@ -346,6 +349,101 @@ const load = (path, mocks, globals = {}, extra = '') => {
   )
   return exports
 }
+
+const detailResult = (ids, page = 1, total = ids.length, limit = 30) => ({
+  list: ids.map(id => ({ id })), total, page, limit,
+})
+const detailFixture = (read, onUpdated = () => {}) => {
+  let version = 1
+  const { getListDetail, getListDetailAll, clearListDetailCache, notifyPlaylistDetailChanged } = load(
+    'src/core/songlist.ts',
+    {
+      './platformPlaylistSession': {
+        capturePlaylistAccount: source => ({ source, version }),
+        isCurrentPlaylistAccount: account => account.version === version,
+      },
+      '@/store/songlist/state': {},
+      '@/store/songlist/action': {},
+      '@/utils': { deduplicationList: list => list, toNewMusicInfo: value => value },
+      '@/utils/musicSdk': Object.fromEntries(['wy', 'tx', 'kg'].map(source => [
+        source, { songList: { getListDetail: (id, page) => read(source, id, page) } },
+      ])),
+      '@/utils/debugLog': { logListHead() {} },
+    },
+    { global: { app_event: { playlist_updated: onUpdated } } }
+  )
+  return { getListDetail, getListDetailAll, clearListDetailCache, notifyPlaylistDetailChanged, switchAccount: () => { version++ } }
+}
+
+test('forced playlist detail refresh requests the current page even when cached', async () => {
+  let calls = 0
+  const f = detailFixture(async () => detailResult([++calls]))
+  assert.equal((await f.getListDetail('12', 'tx', 1)).list[0].id, 1)
+  assert.equal((await f.getListDetail('12', 'tx', 1, true)).list[0].id, 2)
+  assert.equal(calls, 2)
+  assert.equal((await f.getListDetailAll('tx', '12', true))[0].id, 3)
+})
+
+test('playlist write invalidates once before the online detail and local replica share the new request', async () => {
+  for (const source of ['wy', 'tx', 'kg']) {
+    let calls = 0
+    let replica, ui
+    const f = detailFixture(async () => detailResult([++calls]), ({ source, listId }) => {
+      replica = f.getListDetailAll(source, listId)
+      ui = f.getListDetail(source + '__' + listId, source, 1)
+    })
+    await f.getListDetail('12', source, 1)
+    f.notifyPlaylistDetailChanged({ source, listId: '12' })
+    const manual = f.getListDetail('12', source, 1, true)
+    assert.equal((await manual).list[0].id, 2)
+    assert.equal((await replica)[0].id, 2)
+    assert.equal((await ui).list[0].id, 2)
+    assert.equal(calls, 2)
+  }
+})
+
+test('force refresh can replace a passive request but coalesces with the same forced refresh', async () => {
+  const first = pause()
+  const second = pause()
+  let calls = 0
+  const f = detailFixture(() => [first, second][calls++].promise)
+  const passive = f.getListDetail('12', 'wy', 1)
+  const stale = assert.rejects(passive, /已失效/)
+  const newer = f.getListDetail('12', 'wy', 1, true)
+  const all = f.getListDetailAll('wy', '12', true)
+  assert.equal(calls, 2)
+  second.resolve(detailResult([2]))
+  assert.equal((await newer).list[0].id, 2)
+  assert.equal((await all)[0].id, 2)
+  first.resolve(detailResult([1]))
+  await stale
+})
+
+test('account changes and writes invalidate in-flight detail and cannot mix snapshots across pages', async () => {
+  for (const changed of ['account', 'write']) {
+    const oldSecond = pause()
+    const secondStarted = pause()
+    const ids = Array.from({ length: 30 }, (_, i) => i + 1)
+    const seen = []
+    const f = detailFixture(async (_source, _id, page) => {
+      seen.push(page)
+      if (seen.length === 1) return detailResult(ids, 1, 31)
+      if (seen.length === 2) { secondStarted.resolve(); return oldSecond.promise }
+      return detailResult([99])
+    })
+    const old = f.getListDetailAll('tx', '12')
+    await secondStarted.promise
+    assert.deepEqual(seen, [1, 2])
+    const stale = assert.rejects(old, /已失效/)
+    if (changed === 'account') f.switchAccount()
+    else f.clearListDetailCache('tx', 'tx__12')
+    const fresh = f.getListDetailAll('tx', '12')
+    oldSecond.resolve(detailResult([31], 2, 31))
+    await stale
+    assert.deepEqual(Array.from(await fresh, song => song.id), [99])
+    assert.deepEqual(seen, [1, 2, 1])
+  }
+})
 
 const businessAccess = (q) => {
   const value = load('src/utils/musicSdk/tx/qqSessionAccess.ts', {
@@ -825,9 +923,18 @@ test('simultaneous foreground no-op never skips startup validation; early failed
   assert.equal(q.calls.length, 2)
 })
 
-test('QQ signed library reads and writes use the same upstream Cookie field', async () => {
-  const cookie = payload('12345', 'fake-key', NOW) + '; login_type=1; tmeLoginType=2'
-  const access = businessAccess(harness({ original: cookie }))
+for (const [source, cookie, expectedType, loginSource] of [
+  ['web explicit', payload('12345', 'fake-key', NOW) + '; login_type=1; tmeLoginType=2', 2],
+  ['web missing field', payload('12345', 'fake-key', NOW) + '; login_type=1', 0],
+  ['web invalid field', payload('12345', 'fake-key', NOW) + '; login_type=1; tmeLoginType=bogus', 0],
+  ['web explicit zero', payload('12345', 'fake-key', NOW) + '; login_type=1; tmeLoginType=0', 0],
+  ['native', 'uin=12345; qqmusic_key=fake-key; refresh_key=fake-refresh; login_type=3; tmeLoginType=2', 3],
+  ['unclassified pasted cookie without explicit type', 'uin=12345; qqmusic_key=fake-key; login_type=3', 0],
+  ['native default', 'uin=12345; qqmusic_key=fake-key; refresh_key=fake-refresh; tmeLoginType=2', 0],
+  ['explicit web source without refresh fields', 'uin=12345; qm_keyst=fake-key; login_type=1', 0, 'web'],
+  ['explicit native source without refresh key', 'uin=12345; qm_keyst=fake-key; login_type=1; tmeLoginType=2', 1, 'native'],
+]) test(`QQ signed library reads and writes the login type for ${source}`, async () => {
+  const access = businessAccess(harness({ original: cookie, loginSource }))
   const calls = []
   const signedBodies = []
   let remoteLiked = true
@@ -863,7 +970,7 @@ test('QQ signed library reads and writes use the same upstream Cookie field', as
             const { dirId, tid, v_songInfo } = body.req_0.param
             assert.equal(dirId, 201)
             assert.equal(tid, 99)
-            assert.equal(JSON.stringify(v_songInfo), '[{"songId":42,"songType":13}]')
+            assert.equal(JSON.stringify(v_songInfo), '[{"songId":42,"songType":0}]')
             remoteLiked = body.req_0.method === 'AddSonglist'
             data = { retCode: 0, result: { dirId: 201 } }
             break
@@ -902,25 +1009,32 @@ test('QQ signed library reads and writes use the same upstream Cookie field', as
   assert.equal(await user.likeSong('42', true), true)
   assert.equal(await user.likeSong('42', false), true)
   assert.deepEqual(calls, [
-    ['GetPlaylistByUin', 1],
-    ['CgiGetDiss', 1],
-    ['CgiGetPlaylistFavInfo', 1],
-    ['CgiGetAlbumFavInfo', 1],
-    ['GetPlaylistByUin', 1],
-    ['GetPlaylistByUin', 1],
-    ['CgiGetDiss', 1],
-    ['AddSonglist', 1],
-    ['CgiGetDiss', 1],
-    ['GetPlaylistByUin', 1],
-    ['GetPlaylistByUin', 1],
-    ['CgiGetDiss', 1],
-    ['DelSonglist', 1],
-    ['CgiGetDiss', 1],
+    ['GetPlaylistByUin', expectedType],
+    ['CgiGetDiss', expectedType],
+    ['CgiGetPlaylistFavInfo', expectedType],
+    ['CgiGetAlbumFavInfo', expectedType],
+    ['GetPlaylistByUin', expectedType],
+    ['AddSonglist', expectedType],
+    ['GetPlaylistByUin', expectedType],
+    ['DelSonglist', expectedType],
   ])
   assert.equal(playlists.find((p) => p.isFavorites).name, 'Liked')
   assert.equal(playlists.find((p) => !p.isFavorites).name, 'Created')
   assert.equal(liked.list[0].mid, '42')
   if (liked.list[0].songmid) assert.equal(qqTrackIdentity.getQQLikedSongKey({ songmid: liked.list[0].songmid }), '42')
+})
+
+test('QQ login source follows a same-account renewal but replacing the login source invalidates pending work', async () => {
+  const q = harness({ loginSource: 'web' })
+  const original = q.observe()
+  assert.equal(original.loginSource, 'web')
+  assert.equal((await q.run('hourly')).rotated, true)
+  const renewed = q.observe()
+  assert.equal(renewed.loginSource, 'web')
+  assert.equal(renewed.accountVersion, original.accountVersion)
+  q.setLoginSource('native')
+  assert.equal(q.observe().loginSource, 'native')
+  assert.notEqual(q.observe().accountVersion, renewed.accountVersion)
 })
 
 const loadQQPlaylistDetail = (mode, data, reqCode = 0, pageFor = () => data) => {
@@ -1199,7 +1313,7 @@ const pendingPlaylistWrite = (q) => {
     './qqSessionAccess': businessAccess(q),
     './qqAuthRequest': {},
     './musicSearch': {},
-  })
+  }, { setTimeout })
   return { user, sent, reply, calls }
 }
 
@@ -1233,7 +1347,7 @@ for (const [method, run] of [
     const { user, sent, reply, calls } = pendingPlaylistWrite(q)
     const result = run(user)
     const body = await sent.promise
-    assert.equal(body.comm.tmeLoginType, 1)
+    assert.equal(body.comm.tmeLoginType, 2)
     assert.equal((await q.run('hourly')).rotated, true)
     assert.equal(q.observe().accountVersion, original.accountVersion)
     reply.resolve(writeReply(0, method))
@@ -1252,194 +1366,152 @@ test('QQ refuses to write an unresolved or unowned target', async () => {
   assert.deepEqual(calls, [])
 })
 
-test('QQ dedupes IDs and keeps 100 successful songs after a later batch fails once', async () => {
+for (const [method, countField, write] of [
+  ['AddSonglist', 'resolvedCount', (user, mids) => user.addSongToPlaylist('12', mids)],
+  ['DelSonglist', 'removedCount', (user, mids) => user.removeSongFromPlaylist('12', mids)],
+]) test(`QQ ${method} sends all entries in one request, including duplicates, with songType 0`, async () => {
   const { user } = pendingPlaylistWrite(harness())
   user.getUserPlaylists = async () => [{ id: '12', tid: 12, dirid: 10 }]
   const requests = []
   user.sendSignedRequest = async (body) => {
     requests.push(JSON.parse(JSON.stringify(body)))
-    if (requests.length === 1) return writeReply(0, 'AddSonglist').body
-    return writeReply(80092, 'AddSonglist').body
+    return writeReply(0, method).body
   }
-  const mids = Array.from({ length: 101 }, (_, i) => String(i + 1))
-  const result = await user.addSongToPlaylist('12', [...mids, '1'])
-  assert.equal(result.resolvedCount, 100)
-  assert.equal(result.failedCount, 1)
-  assert.equal(result.failedMids[0], '101')
-  assert.deepEqual(requests.map((body) => body.req_0.param.v_songInfo.length), [100, 1])
-  assert.deepEqual(requests[0].req_0.param.v_songInfo[0], { songId: 1, songType: 13 })
-  assert.deepEqual(requests[0].comm, { ct: 11, cv: 14090008, v: 14090008, chid: '10003505', tmeAppID: 'qqmusic' })
+  const mids = [...Array.from({ length: 101 }, (_, i) => String(i + 1)), '1']
+  const result = await write(user, mids)
+  assert.equal(result[countField], 102)
+  assert.deepEqual(Array.from(result.confirmedIds), mids)
+  assert.equal(result.failedCount, 0)
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].req_0.method, method)
+  assert.deepEqual(requests[0].req_0.param.v_songInfo, mids.map(id => ({ songId: Number(id), songType: 0 })))
+  assert.deepEqual(requests[0].comm, method === 'AddSonglist'
+    ? { ct: 11, cv: 14090008, v: 14090008, chid: '10003505', tmeAppID: 'qqmusic' }
+    : { ct: 24, cv: 1800 })
 })
 
-test('QQ partial remove exposes only confirmed numeric IDs to the actual list UI', async () => {
+test('QQ add uses the upstream exact title/artist fallback after retrying the MID lookup', async () => {
   const { user } = pendingPlaylistWrite(harness())
-  user.getUserPlaylists = async () => [{ id: '12', tid: 12, dirid: 201 }]
-  let calls = 0
-  const mids = Array.from({ length: 101 }, (_, i) => String(i + 1))
-  user.sendSignedRequest = async ({ req_0 }) => {
-    if (req_0.method === 'CgiGetDiss') {
-      return favoriteReadReply(calls === 0 ? mids : ['101'], req_0.param)
-    }
-    return writeReply(calls++ === 0 ? 0 : 80092).body
+  user.getUserPlaylists = async () => [{ id: '12', tid: 12, dirid: 10 }]
+  const fix = { songmid: 'different-mid', songId: 200 }
+  const lookups = []
+  const writes = []
+  user.getSongIdByMid = async (mid) => { lookups.push(mid); return null }
+  user.searchSongIdByName = async (name, singer) => {
+    assert.equal(name, 'same title')
+    assert.equal(singer, 'same artist')
+    return fix
   }
-  const result = await user.removeSongFromPlaylist('12', mids)
-  assert.equal(result.removedCount, 100)
-  assert.equal(result.failedCount, 1)
-  assert.deepEqual(Array.from(result.confirmedIds), mids.slice(0, 100))
-  assert.deepEqual(Array.from(result.failedMids), ['101'])
-  assert.equal(calls, 2)
-  const entry = readFileSync(new URL('../../src/components/OnlineList/index.tsx', import.meta.url), 'utf8')
-  const branch = entry.slice(entry.indexOf("} else if (listId.startsWith('tx__'))"), entry.indexOf("} else if (listId.startsWith('kg__'))"))
-  assert.match(branch, /result\.confirmedIds\.forEach\(removeTxLikedSong\)/)
-  assert.match(branch, /result\.failedCount/)
-})
-
-test('QQ never silently adds a different recording found by title search', async () => {
-  const { user, calls } = pendingPlaylistWrite(harness())
-  user.getSongIdByMid = async () => null
-  user.searchSongIdByName = async () => ({ songmid: 'different-mid', songId: 200 })
-  await assert.rejects(user.addSongToPlaylist('12', ['missing-mid'], 0, {
+  user.sendSignedRequest = async (body) => {
+    writes.push(JSON.parse(JSON.stringify(body)))
+    return writeReply(0, 'AddSonglist').body
+  }
+  const result = await user.addSongToPlaylist('12', ['missing-mid'], 0, {
     'missing-mid': { name: 'same title', singer: 'same artist' },
-  }), /没有有效的歌曲/)
-  assert.deepEqual(calls, [])
+  })
+  assert.deepEqual(lookups, ['missing-mid', 'missing-mid'])
+  assert.deepEqual(writes[0].req_0.param.v_songInfo, [{ songId: 200, songType: 0 }])
+  assert.deepEqual(JSON.parse(JSON.stringify(result.fixedSongs)), [{ oldMid: 'missing-mid', fix }])
 })
 
-test('QQ checks remote add after the response was lost but never sends the write again', async () => {
-  const { user } = pendingPlaylistWrite(harness())
-  user.getUserPlaylists = async () => [{ id: '12', tid: 12, dirid: 10 }]
-  let attempts = 0
-  let reads = 0
-  user.sendSignedRequest = async () => {
-    attempts++
-    throw new Error('timeout')
+for (const [action, method] of [['add', 'AddSonglist'], ['remove', 'DelSonglist']]) {
+  for (const mode of ['timeout', 'missing outer code', 'missing node code', 'missing retCode', 'empty response', ...(action === 'add' ? ['wrong directory'] : [])]) {
+    test(`QQ ordinary playlist ${action} rejects ${mode} without reading back or retrying`, async () => {
+      const { user } = pendingPlaylistWrite(harness())
+      user.getUserPlaylists = async () => [{ id: '12', tid: 12, dirid: 10 }]
+      let writes = 0
+      let reads = 0
+      user.sendSignedRequest = async ({ req_0 }) => {
+        writes++
+        assert.equal(req_0.method, method)
+        if (mode === 'timeout') throw new Error('timeout')
+        if (mode === 'empty response') return undefined
+        const data = { retCode: 0, result: { dirId: mode === 'wrong directory' ? 20 : 10 } }
+        if (mode === 'missing retCode') delete data.retCode
+        return {
+          ...(mode !== 'missing outer code' && { code: 0 }),
+          req_0: { ...(mode !== 'missing node code' && { code: 0 }), data },
+        }
+      }
+      user.getPlaylistDetail = async () => {
+        reads++
+        return { id: '12', songs: action === 'add' ? [{ id: '200' }] : [], songCount: action === 'add' ? 1 : 0 }
+      }
+      const write = action === 'add' ? user.addSongToPlaylist('12', ['200']) : user.removeSongFromPlaylist('12', ['200'])
+      await assert.rejects(write, /结果未确认/)
+      assert.equal(writes, 1)
+      assert.equal(reads, 0)
+    })
   }
-  user.getPlaylistDetail = async (id) => {
-    reads++
-    return { id, songs: [{ id: '200' }], songCount: 1 }
-  }
-  assert.equal((await user.addSongToPlaylist('12', ['200'])).resolvedCount, 1)
-  assert.equal(attempts, 1)
-  assert.equal(reads, 1)
-})
-
-test('QQ cannot confirm deletion from an incomplete remote page after the response was lost', async () => {
-  const { user } = pendingPlaylistWrite(harness())
-  user.getUserPlaylists = async () => [{ id: '12', tid: 12, dirid: 10 }]
-  let attempts = 0
-  user.sendSignedRequest = async () => {
-    attempts++
-    throw new Error('timeout')
-  }
-  user.getPlaylistDetail = async (id) => ({ id, songs: [{ id: 201 }], songCount: 2 })
-  await assert.rejects(user.removeSongFromPlaylist('12', ['200']), /结果未确认/)
-  assert.equal(attempts, 1)
-})
-
-function favoriteReadReply(ids, { song_begin, song_num }) {
-  return { code: 0, req_0: { code: 0, data: {
-    dirinfo: { dirid: 201, songnum: ids.length },
-    songlist: ids.slice(song_begin, song_begin + song_num).map(id => ({ id })),
-  } } }
 }
 
 for (const like of [true, false]) {
-  test(`QQ favorite ${like ? 'add' : 'remove'} requires readback from the owned directory 201`, async () => {
+  test(`QQ favorite ${like ? 'add' : 'remove'} accepts an explicit reply without reading the song list`, async () => {
     const { user } = pendingPlaylistWrite(harness())
     user.getUserPlaylists = async () => [{ id: '12', tid: 12, dirid: 201 }]
-    let remoteLiked = !like
-    let writes = 0
-    let reads = 0
+    const requests = []
+    user.getPlaylistDetail = async () => { throw new Error('unexpected playlist read') }
     user.sendSignedRequest = async ({ req_0 }) => {
-      if (req_0.method === 'CgiGetDiss') {
-        assert.equal(req_0.param.dirid, 201)
-        reads++
-        return favoriteReadReply(remoteLiked ? ['200'] : [], req_0.param)
-      }
-      assert.equal(req_0.method, like ? 'AddSonglist' : 'DelSonglist')
+      requests.push(req_0.method)
       assert.equal(req_0.param.dirId, 201)
       assert.equal(req_0.param.tid, 12)
-      assert.equal(req_0.param.v_songInfo[0].songType, 13)
-      writes++
-      remoteLiked = like
-      return { code: 0, req_0: { code: 0, data: { retCode: 0, result: { dirId: 201 } } } }
+      assert.equal(req_0.param.v_songInfo[0].songType, 0)
+      return { code: 0, req_0: { code: 0, data: { retCode: 0, ...(like && { result: { dirId: 201 } }) } } }
     }
     assert.equal(await user.likeSong('200', like), true)
-    assert.equal(writes, 1)
-    assert.equal(reads, 2)
-    assert.equal(await user.likeSong('200', like), true)
-    assert.equal(writes, 1)
-    assert.equal(reads, 3)
+    assert.deepEqual(requests, [like ? 'AddSonglist' : 'DelSonglist'])
   })
 }
 
-test('QQ favorite does not report accepted reply as success if the remote state is unchanged', async () => {
-  const { user } = pendingPlaylistWrite(harness())
-  user.getUserPlaylists = async () => [{ id: '12', tid: 12, dirid: 201 }]
-  let writes = 0
-  user.sendSignedRequest = async ({ req_0 }) => {
-    if (req_0.method === 'CgiGetDiss') return favoriteReadReply([], req_0.param)
-    writes++
-    return { code: 0, req_0: { code: 0, data: { retCode: 0, result: { dirId: 201 } } } }
+test('QQ like rejects an unresolved owned directory and a directory response from a switched account', async () => {
+  for (const mode of ['collected', 'missing tid', 'switch']) {
+    const q = harness()
+    const { user, calls } = pendingPlaylistWrite(q)
+    user.getUserPlaylists = async () => {
+      if (mode === 'switch') q.replace(payload('23456'))
+      return [{ dirid: 201, tid: mode === 'missing tid' ? 0 : 12, isCollected: mode === 'collected' }]
+    }
+    await assert.rejects(user.likeSong('200', true), mode === 'switch' ? QQAuthenticationError : /未找到/)
+    assert.deepEqual(calls, [])
   }
-  await assert.rejects(user.likeSong('200', true), /结果未确认/)
-  assert.equal(writes, 1)
 })
 
 for (const [outer, inner, business] of [[80105, 0, 0], [0, 80105, 0], [0, 0, 80105]]) {
-  test(`QQ favorite explicit rejection ${outer}/${inner}/${business} is not hidden or retried`, async () => {
+  test(`QQ favorite explicit rejection ${outer}/${inner}/${business} neither reads back nor retries`, async () => {
     const { user } = pendingPlaylistWrite(harness())
     user.getUserPlaylists = async () => [{ id: '12', tid: 12, dirid: 201 }]
-    let writes = 0
-    let reads = 0
+    const requests = []
     user.sendSignedRequest = async ({ req_0 }) => {
-      if (req_0.method === 'CgiGetDiss') {
-        reads++
-        return favoriteReadReply([], req_0.param)
-      }
-      writes++
+      requests.push(req_0.method)
       return { code: outer, req_0: { code: inner, data: { retCode: business } } }
     }
     await assert.rejects(user.likeSong('200', true), /错误码: 80105/)
-    assert.equal(writes, 1)
-    assert.equal(reads, 1)
+    assert.deepEqual(requests, ['AddSonglist'])
   })
 }
 
-test('QQ unlike confirms absence across all pages of a long favorite list', async () => {
-  const { user } = pendingPlaylistWrite(harness())
-  user.getUserPlaylists = async () => [{ id: '12', tid: 12, dirid: 201 }]
-  const original = Array.from({ length: 1002 }, (_, i) => String(i + 1))
-  let ids = original
-  let writes = 0
-  const offsets = []
-  user.sendSignedRequest = async ({ req_0 }) => {
-    if (req_0.method === 'CgiGetDiss') {
-      offsets.push(req_0.param.song_begin)
-      return favoriteReadReply(ids, req_0.param)
-    }
-    assert.equal(req_0.method, 'DelSonglist')
-    writes++
-    ids = original.filter(id => id !== '1002')
-    return writeReply(0, 'DelSonglist').body
+for (const like of [true, false]) {
+  for (const mode of ['timeout', 'missing outer code', 'missing node code', 'missing retCode', 'empty response', ...(like ? ['wrong directory'] : [])]) {
+    test(`QQ favorite ${like ? 'add' : 'remove'} rejects ${mode} without reading back or retrying`, async () => {
+      const { user } = pendingPlaylistWrite(harness())
+      user.getUserPlaylists = async () => [{ id: '12', tid: 12, dirid: 201 }]
+      const requests = []
+      user.sendSignedRequest = async ({ req_0 }) => {
+        requests.push(req_0.method)
+        if (mode === 'timeout') throw new Error('timeout')
+        if (mode === 'empty response') return undefined
+        const data = { retCode: 0, result: { dirId: mode === 'wrong directory' ? 20 : 201 } }
+        if (mode === 'missing retCode') delete data.retCode
+        return {
+          ...(mode !== 'missing outer code' && { code: 0 }),
+          req_0: { ...(mode !== 'missing node code' && { code: 0 }), data },
+        }
+      }
+      await assert.rejects(user.likeSong('200', like), /结果未确认/)
+      assert.deepEqual(requests, [like ? 'AddSonglist' : 'DelSonglist'])
+    })
   }
-  assert.equal(await user.likeSong('1002', false), true)
-  assert.equal(writes, 1)
-  assert.deepEqual(offsets, [0, 100, 200, 300, 400, 500, 600, 700, 800, 900, 1000, 0, 100, 200, 300, 400, 500, 600, 700, 800, 900, 1000])
-})
-
-test('QQ unlike never trusts a success response with missing favorite rows', async () => {
-  const { user } = pendingPlaylistWrite(harness())
-  user.getUserPlaylists = async () => [{ id: '12', tid: 12, dirid: 201 }]
-  let writes = 0
-  user.sendSignedRequest = async ({ req_0 }) => {
-    if (req_0.method === 'CgiGetDiss') return { code: 0, req_0: { code: 0, data: { dirinfo: { dirid: 201, songnum: 0 } } } }
-    assert.equal(req_0.method, 'DelSonglist')
-    writes++
-    return writeReply(0, 'DelSonglist').body
-  }
-  await assert.rejects(user.likeSong('200', false), /结果未确认/)
-  assert.equal(writes, 1)
-})
+}
 
 test('reply to QQ playlist creation is discarded after switching away and back', async () => {
   const q = harness()
@@ -1466,6 +1538,43 @@ test('QQ playlist write rejected by the server after renewal is not replayed', a
 })
 
 const tick = () => new Promise((resolve) => setImmediate(resolve))
+
+test('a newer playlist write is not dropped while the bound local replica is refreshing', async () => {
+  const list = { id: 'local', source: 'tx', sourceListId: '12' }
+  const first = pause()
+  const applied = []
+  const events = new Map()
+  let calls = 0
+  const mockSync = async (_list, reuse, canApply) => {
+    assert.equal(reuse, true)
+    const call = ++calls
+    if (call === 1) await first.promise
+    if (canApply()) applied.push(call)
+  }
+  const init = load('src/core/init/common.ts', {
+    '@/store/player/state': { musicInfo: { pic: '' } },
+    '@/components/common/ImageBackground': {},
+    '@/core/common': {},
+    '@/utils/nativeModules/utils': {},
+    '@/core/platformPlaylists': { initPlatformUserData() {} },
+    '@/store/list/state': { userList: [list] },
+    '@/core/syncSourceList': { __esModule: true, default: mockSync, getSourceListIdentity: (_source, id) => id },
+    '@/core/songlist': { isSamePlaylistDetail: (_source, a, b) => a === b },
+    '@/core/platformPlaylistSession': { capturePlaylistAccount: source => ({ source }), isCurrentPlaylistAccount: () => true },
+    '@/utils/log': { log: { error() {} } },
+    '@/utils/nativeModules/musicRecognition': {},
+  }, { global: { state_event: { on() {} }, app_event: { on: (key, cb) => events.set(key, cb) } } }).default
+  await init({})
+  const write = events.get('playlist_updated')
+  write({ source: 'tx', listId: '12' })
+  write({ source: 'tx', listId: '12' })
+  write({ source: 'tx', listId: '12' })
+  first.resolve()
+  await tick()
+  assert.equal(calls, 2)
+  assert.deepEqual(applied, [2])
+})
+
 
 test('Mine and add-song demand load only the current platform; same-account renewal does not reload', async () => {
   const settings = {
@@ -1764,6 +1873,8 @@ test('foreground cold boot keeps the original QQ preload scope without blocking 
       '@/core/platformPlaylists': local,
       '@/store/list/state': {},
       '@/core/syncSourceList': {},
+      '@/core/songlist': {},
+      '@/core/platformPlaylistSession': {},
       '@/utils/log': {},
       '@/utils/nativeModules/musicRecognition': {},
     },

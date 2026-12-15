@@ -29,7 +29,7 @@ import {
   addKgLikedSong,
   removeKgLikedSong,
 } from '@/store/user/action.ts'
-import { clearListDetailCache } from '@/core/songlist.ts'
+import { notifyPlaylistDetailChanged } from '@/core/songlist.ts'
 import { useWySubscribedPlaylists, useWyUid } from '@/store/user/hook.ts'
 import { log } from '@/utils/log'
 import { useSettingValue } from '@/store/setting/hook'
@@ -129,8 +129,8 @@ export default forwardRef<MusicAddModalType, MusicAddModalProps>(({ onAdded }, r
             )
               return
             const sourcePlaylistId = fromListId.replace('wy__', '')
-            clearListDetailCache('wy', toListId)
-            global.app_event.playlist_updated({ source: 'wy', listId: toListId })
+
+            notifyPlaylistDetailChanged({ source: 'wy', listId: toListId })
             return wyApi.manipulatePlaylistTracks('del', sourcePlaylistId, [songId], account)
           })
           .then(() => {
@@ -145,8 +145,8 @@ export default forwardRef<MusicAddModalType, MusicAddModalProps>(({ onAdded }, r
               return
             onAdded?.()
             toast(t('list_edit_action_tip_move_success'))
-            clearListDetailCache('wy', sourcePlaylistId)
-            global.app_event.playlist_updated({ source: 'wy', listId: sourcePlaylistId })
+
+            notifyPlaylistDetailChanged({ source: 'wy', listId: sourcePlaylistId })
           })
           .catch((err) => {
             if (!isCurrentPlaylistAccount(account)) return
@@ -169,8 +169,8 @@ export default forwardRef<MusicAddModalType, MusicAddModalProps>(({ onAdded }, r
               return
             onAdded?.()
             toast(t('list_edit_action_tip_add_success'))
-            clearListDetailCache('wy', toListId)
-            global.app_event.playlist_updated({ source: 'wy', listId: toListId })
+
+            notifyPlaylistDetailChanged({ source: 'wy', listId: toListId })
           })
           .catch((err) => {
             if (!isCurrentPlaylistAccount(account)) return
@@ -227,8 +227,8 @@ export default forwardRef<MusicAddModalType, MusicAddModalProps>(({ onAdded }, r
               })
             )
               return
-            clearListDetailCache('tx', toListId)
-            global.app_event.playlist_updated({ source: 'tx', listId: toListId })
+
+            notifyPlaylistDetailChanged({ source: 'tx', listId: toListId })
             return txApi.removeSongFromPlaylist(sourcePlaylistId, [String(songMid)])
           })
           .then((result) => {
@@ -244,8 +244,8 @@ export default forwardRef<MusicAddModalType, MusicAddModalProps>(({ onAdded }, r
               return
             onAdded?.()
             toast(t('list_edit_action_tip_move_success'))
-            clearListDetailCache('tx', sourcePlaylistId)
-            global.app_event.playlist_updated({ source: 'tx', listId: sourcePlaylistId })
+
+            notifyPlaylistDetailChanged({ source: 'tx', listId: sourcePlaylistId })
           })
           .catch((err) => {
             if (!isCurrentPlaylistAccount(account)) return
@@ -264,10 +264,10 @@ export default forwardRef<MusicAddModalType, MusicAddModalProps>(({ onAdded }, r
               })
             )
               return
-            clearListDetailCache('tx', toListId)
+
             onAdded?.()
             toast(t('list_edit_action_tip_add_success'))
-            global.app_event.playlist_updated({ source: 'tx', listId: toListId })
+            notifyPlaylistDetailChanged({ source: 'tx', listId: toListId })
           })
           .catch((err) => {
             if (!isCurrentPlaylistAccount(account)) return
@@ -330,8 +330,8 @@ export default forwardRef<MusicAddModalType, MusicAddModalProps>(({ onAdded }, r
                 })
               )
                 return
-              clearListDetailCache('kg', toListId)
-              global.app_event.playlist_updated({ source: 'kg', listId: toListId })
+
+              notifyPlaylistDetailChanged({ source: 'kg', listId: toListId })
               return removeKgSongsFromPlaylist(kgCookie, Number(sourcePlaylistId), [songHash])
             } else {
               throw new Error(result.message || t('list_edit_action_tip_move_failed'))
@@ -349,8 +349,8 @@ export default forwardRef<MusicAddModalType, MusicAddModalProps>(({ onAdded }, r
                 return
               onAdded?.()
               toast(t('list_edit_action_tip_move_success'))
-              clearListDetailCache('kg', sourcePlaylistId)
-              global.app_event.playlist_updated({ source: 'kg', listId: sourcePlaylistId })
+
+              notifyPlaylistDetailChanged({ source: 'kg', listId: sourcePlaylistId })
             } else {
               toast(result?.message || t('list_edit_action_tip_move_failed'))
             }
@@ -382,11 +382,11 @@ export default forwardRef<MusicAddModalType, MusicAddModalProps>(({ onAdded }, r
               onAdded?.()
               toast(t('list_edit_action_tip_add_success'))
               const globalCollectionId = String(listInfo.id).replace('kg__', '')
-              clearListDetailCache('kg', globalCollectionId)
+
               const newCover = result.song?.cover
                 ? result.song.cover.replace('{size}', '400')
                 : undefined
-              global.app_event.playlist_updated({
+              notifyPlaylistDetailChanged({
                 source: 'kg',
                 listId: globalCollectionId,
                 addedSong: result.song,

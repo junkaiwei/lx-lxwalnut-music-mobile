@@ -47,7 +47,7 @@ export interface MusicListProps {
 }
 
 export interface MusicListType {
-  loadList: (source: LX.OnlineSource, listId: string, isRefresh?: boolean) => Promise<DetailInfo>
+  loadList: (source: LX.OnlineSource, listId: string, isRefresh?: boolean, reuseDetail?: boolean) => Promise<DetailInfo>
   loadLocalList: (musics: LX.Music.MusicInfoOnline[]) => DetailInfo
   scrollToInfo: (info: LX.Music.MusicInfoOnline) => void
   scrollToTop: (animated?: boolean) => void
@@ -84,10 +84,10 @@ export default forwardRef<MusicListType, MusicListProps>(
     const playListOnPress =
       playListContext === 'leaderboard' ? clickLeaderboardAdd : clickPlaylistAdd
     const fetchPage = useCallback(
-      (page: number, isRefresh = false) =>
+      (page: number, isRefresh = false, reuseDetail = false) =>
         loader
           ? loader.getPage(page, isRefresh)
-          : getListDetail(info.id, info.source, page, isRefresh),
+          : getListDetail(info.id, info.source, page, isRefresh && !reuseDetail),
       [loader, info.id, info.source]
     )
     const fetchAll = useCallback(
@@ -240,7 +240,7 @@ export default forwardRef<MusicListType, MusicListProps>(
     useImperativeHandle(
       ref,
       () => ({
-        async loadList(source, id, isRefresh = false) {
+        async loadList(source, id, isRefresh = false, reuseDetail = false) {
           const listDetailInfo = songlistState.listDetailInfo
 
           if (
@@ -303,7 +303,7 @@ export default forwardRef<MusicListType, MusicListProps>(
           fullLoadedRef.current = false
           fullLoadRef.current = null
           setListDetailInfo(info.source, info.id)
-          return fetchPage(page, isRefresh)
+          return fetchPage(page, isRefresh, reuseDetail)
             .then((listDetail) => {
               const result = setListDetail(listDetail, id, page)
               const detailInfoResult = createDetailInfo(result.info)

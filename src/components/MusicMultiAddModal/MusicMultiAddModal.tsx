@@ -23,7 +23,7 @@ import {
   addKgLikedSong,
   updateWySubscribedPlaylistTrackCount,
 } from '@/store/user/action'
-import { clearListDetailCache } from '@/core/songlist'
+import { notifyPlaylistDetailChanged } from '@/core/songlist'
 import { Text, View } from 'react-native'
 import { useWySubscribedPlaylists, useKgSubscribedPlaylists, useWyUid } from '@/store/user/hook.ts'
 import { log } from '@/utils/log'
@@ -128,8 +128,8 @@ export default forwardRef<MusicMultiAddModalType, MusicMultiAddModalProps>(({ on
             return
           onAdded?.()
           toast(t('list_edit_action_tip_add_success'))
-          clearListDetailCache('wy', toListId)
-          global.app_event.playlist_updated({ source: 'wy', listId: toListId })
+
+          notifyPlaylistDetailChanged({ source: 'wy', listId: toListId })
         })
         .catch((err) => {
           if (!isCurrentPlaylistAccount(account)) return
@@ -195,8 +195,8 @@ export default forwardRef<MusicMultiAddModalType, MusicMultiAddModalProps>(({ on
           )
             return
           if (likes && failedCount) void refreshPlatformFavoriteSongs(account).catch(() => {})
-          clearListDetailCache('tx', toListId)
-          global.app_event.playlist_updated({ source: 'tx', listId: toListId })
+
+          notifyPlaylistDetailChanged({ source: 'tx', listId: toListId })
           let fixedCount = 0
           if (fixedSongs.length > 0) {
             try {
@@ -292,7 +292,7 @@ export default forwardRef<MusicMultiAddModalType, MusicMultiAddModalProps>(({ on
           if (likes && !confirmed) void refreshPlatformFavoriteSongs(account).catch(() => {})
           onAdded?.()
           toast(t('list_edit_action_tip_add_success'))
-          global.app_event.playlist_updated({ source: 'kg', listId: toListId })
+          notifyPlaylistDetailChanged({ source: 'kg', listId: toListId })
         })
         .catch((err) => {
           if (!isCurrentPlaylistAccount(account)) return

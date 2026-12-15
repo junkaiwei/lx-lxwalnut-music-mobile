@@ -48,7 +48,7 @@ import {
   removeWyLikedSong,
   updateWySubscribedPlaylistTrackCount,
 } from '@/store/user/action.ts'
-import { clearListDetailCache } from '@/core/songlist.ts'
+import { notifyPlaylistDetailChanged } from '@/core/songlist.ts'
 import commonState from '@/store/common/state'
 import songlistState from '@/store/songlist/state'
 import { useWySubscribedPlaylists } from '@/store/user/hook.ts'
@@ -315,8 +315,8 @@ export default forwardRef<OnlineListType, OnlineListProps>(
               )
                 return
               toast(t('list_edit_action_tip_remove_success'))
-              clearListDetailCache('wy', playlistId)
-              global.app_event.playlist_updated({ source: 'wy', listId: playlistId })
+
+              notifyPlaylistDetailChanged({ source: 'wy', listId: playlistId })
               hancelExitSelect()
             })
             .catch((err) => {
@@ -346,8 +346,8 @@ export default forwardRef<OnlineListType, OnlineListProps>(
               } else {
                 toast(t('list_edit_action_tip_remove_success'))
               }
-              clearListDetailCache('tx', playlistId)
-              global.app_event.playlist_updated({ source: 'tx', listId: playlistId })
+
+              notifyPlaylistDetailChanged({ source: 'tx', listId: playlistId })
               hancelExitSelect()
             })
             .catch((err) => {
@@ -415,8 +415,8 @@ export default forwardRef<OnlineListType, OnlineListProps>(
                 )
                   return
                 toast(t('list_edit_action_tip_remove_success'))
-                clearListDetailCache('kg', playlistId)
-                global.app_event.playlist_updated({ source: 'kg', listId: playlistId })
+
+                notifyPlaylistDetailChanged({ source: 'kg', listId: playlistId })
                 hancelExitSelect()
               } else {
                 toast('移除失败: ' + result.message)

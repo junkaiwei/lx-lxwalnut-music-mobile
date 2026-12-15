@@ -12,6 +12,7 @@ export interface QQSessionSnapshot {
   cookie: string
   version: number
   accountVersion: number
+  loginSource?: 'web' | 'native'
 }
 
 export type QQSessionStatus =
@@ -40,6 +41,7 @@ export type QQRenewal = { result: 'ok'; cookie: string } | { result: 'rejected' 
 
 export const createQQSession = <Profile>(dependencies: {
   getCookie: () => string
+  getLoginSource?: () => QQSessionSnapshot['loginSource']
   writeCookie: (cookie: string) => void
   verify: (cookie: string, mode: 'profile' | 'renewed-key') => Promise<Profile>
   renew: (cookie: string, kind: QQLoginKind) => Promise<QQRenewal>
@@ -57,13 +59,15 @@ export const createQQSession = <Profile>(dependencies: {
 
   const observe = (): QQSessionSnapshot => {
     const value = dependencies.getCookie()
-    if (value !== raw) {
+    const loginSource = value ? dependencies.getLoginSource?.() : undefined
+    if (value !== raw || current.loginSource !== loginSource) {
       raw = value
       const cookie = normalizeQQCookie(value)
       current = {
         cookie,
         version: current.version + 1,
         accountVersion: current.accountVersion + (cookie === pendingRotation ? 0 : 1),
+        ...(loginSource ? { loginSource } : {}),
       }
       retryAt = 0
       lastFailure = undefined
