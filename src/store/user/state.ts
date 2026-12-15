@@ -45,7 +45,6 @@ export interface KgPlaylistInfo {
   songCount: number
   desc: string
   isCollected?: boolean
-  isFavorites?: boolean
 }
 
 export interface InitState {

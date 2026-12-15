@@ -1,5 +1,3 @@
-import { commitPlatformWrite } from '@/core/platformPlaylists'
-import { capturePlaylistAccount, isCurrentPlaylistAccount } from '@/core/platformPlaylistSession'
 import { memo } from 'react'
 import { View, TouchableOpacity } from 'react-native'
 import Image from '@/components/common/Image'
@@ -61,11 +59,9 @@ export default memo(
       event.stopPropagation()
       if (!item.id) return
       const newSubState = !isSubscribed
-      const account = capturePlaylistAccount('wy')
       wyApi
-        .subAlbum(String(item.id), newSubState, account)
+        .subAlbum(String(item.id), newSubState)
         .then(() => {
-          if (!commitPlatformWrite(account, 'albums')) return
           toast(newSubState ? '收藏成功' : '取消收藏成功')
           if (newSubState) {
             const albumInfoForStore: SubscribedAlbumInfo = {
@@ -82,7 +78,7 @@ export default memo(
           }
         })
         .catch((err) => {
-          if (isCurrentPlaylistAccount(account)) toast(`操作失败: ${err.message}`)
+          toast(`操作失败: ${err.message}`)
         })
     }
 

@@ -1,6 +1,3 @@
-import userState from '@/store/user/state'
-import { commitPlatformTracksWrite } from '@/core/platformPlaylists'
-import { capturePlaylistAccount, isCurrentPlaylistAccount } from '@/core/platformPlaylistSession'
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import Dialog, { type DialogType } from '@/components/common/Dialog'
 import { toast } from '@/utils/tools'
@@ -9,7 +6,6 @@ import List from './List'
 import Button from '@/components/common/Button'
 import wyApi from '@/utils/musicSdk/wy/user'
 import txApi from '@/utils/musicSdk/tx/user'
-import { resolveQQTrack } from '@/utils/musicSdk/tx/qqTrackIdentity'
 import {
   addSongToPlaylist as addKgSongToPlaylist,
   removeSongsFromPlaylist as removeKgSongsFromPlaylist,
@@ -25,11 +21,8 @@ import {
   removeWyLikedSong,
   updateWySubscribedPlaylistTrackCount,
   addTxLikedSong,
-  removeTxLikedSong,
-  addKgLikedSong,
-  removeKgLikedSong,
 } from '@/store/user/action.ts'
-import { notifyPlaylistDetailChanged } from '@/core/songlist.ts'
+import { clearListDetailCache } from '@/core/songlist.ts'
 import { useWySubscribedPlaylists, useWyUid } from '@/store/user/hook.ts'
 import { log } from '@/utils/log'
 import { useSettingValue } from '@/store/setting/hook'
@@ -89,7 +82,6 @@ export default forwardRef<MusicAddModalType, MusicAddModalProps>(({ onAdded }, r
     dialogRef.current?.setVisible(false)
 
     if (playlistType === 'wy') {
-      const account = capturePlaylistAccount('wy')
       if (!musicInfo) {
         log.error('LIBRARY song_add_failed platform=wy stage=validate reason=invalid_param')
         return
@@ -118,38 +110,29 @@ export default forwardRef<MusicAddModalType, MusicAddModalProps>(({ onAdded }, r
 
       if (isMove) {
         wyApi
-          .manipulatePlaylistTracks('add', toListId, [songId], account)
+          .manipulatePlaylistTracks('add', toListId, [songId])
           .then(() => {
-            const likes = isLikedPlaylist(listInfo.name)
-            if (
-              !commitPlatformTracksWrite(account, likes, () => {
-                if (likes) addWyLikedSong(songId)
-                updateWySubscribedPlaylistTrackCount(toListId, 1)
-              })
-            )
-              return
+            if (isLikedPlaylist(listInfo.name)) {
+              addWyLikedSong(songId)
+            }
             const sourcePlaylistId = fromListId.replace('wy__', '')
-
-            notifyPlaylistDetailChanged({ source: 'wy', listId: toListId })
-            return wyApi.manipulatePlaylistTracks('del', sourcePlaylistId, [songId], account)
+            clearListDetailCache('wy', toListId)
+            global.app_event.playlist_updated({ source: 'wy', listId: toListId })
+            return wyApi.manipulatePlaylistTracks('del', sourcePlaylistId, [songId])
           })
           .then(() => {
-            const sourcePlaylistId = fromListId.replace('wy__', '')
-            const likes = isLikedPlaylist(sourcePlaylist?.name || '')
-            if (
-              !commitPlatformTracksWrite(account, likes, () => {
-                if (likes) removeWyLikedSong(songId)
-                updateWySubscribedPlaylistTrackCount(sourcePlaylistId, -1)
-              })
-            )
-              return
+            if (isLikedPlaylist(sourcePlaylist?.name || '')) {
+              removeWyLikedSong(songId)
+            }
             onAdded?.()
             toast(t('list_edit_action_tip_move_success'))
-
-            notifyPlaylistDetailChanged({ source: 'wy', listId: sourcePlaylistId })
+            updateWySubscribedPlaylistTrackCount(toListId, 1)
+            const sourcePlaylistId = fromListId.replace('wy__', '')
+            updateWySubscribedPlaylistTrackCount(sourcePlaylistId, -1)
+            clearListDetailCache('wy', sourcePlaylistId)
+            global.app_event.playlist_updated({ source: 'wy', listId: sourcePlaylistId })
           })
           .catch((err) => {
-            if (!isCurrentPlaylistAccount(account)) return
             log.error(
               `LIBRARY song_move_failed platform=wy listId=${toListId} songId=${songId} reason=${err?.message ?? 'unknown'}`
             )
@@ -157,23 +140,18 @@ export default forwardRef<MusicAddModalType, MusicAddModalProps>(({ onAdded }, r
           })
       } else {
         wyApi
-          .manipulatePlaylistTracks('add', toListId, [songId], account)
+          .manipulatePlaylistTracks('add', toListId, [songId])
           .then(() => {
-            const likes = isLikedPlaylist(listInfo.name)
-            if (
-              !commitPlatformTracksWrite(account, likes, () => {
-                if (likes) addWyLikedSong(songId)
-                updateWySubscribedPlaylistTrackCount(toListId, 1)
-              })
-            )
-              return
+            if (isLikedPlaylist(listInfo.name)) {
+              addWyLikedSong(songId)
+            }
             onAdded?.()
             toast(t('list_edit_action_tip_add_success'))
-
-            notifyPlaylistDetailChanged({ source: 'wy', listId: toListId })
+            updateWySubscribedPlaylistTrackCount(toListId, 1)
+            clearListDetailCache('wy', toListId)
+            global.app_event.playlist_updated({ source: 'wy', listId: toListId })
           })
           .catch((err) => {
-            if (!isCurrentPlaylistAccount(account)) return
             log.error(
               `LIBRARY song_add_failed platform=wy listId=${toListId} songId=${songId} reason=${err?.message ?? 'unknown'}`
             )
@@ -184,7 +162,6 @@ export default forwardRef<MusicAddModalType, MusicAddModalProps>(({ onAdded }, r
     }
 
     if (playlistType === 'tx') {
-      const account = capturePlaylistAccount('tx')
       if (!musicInfo) {
         log.error('LIBRARY song_add_failed platform=tx stage=validate reason=invalid_param')
         return
@@ -198,8 +175,11 @@ export default forwardRef<MusicAddModalType, MusicAddModalProps>(({ onAdded }, r
         return
       }
 
-      const track = resolveQQTrack(musicInfo)
-      const songMid = track.songId || track.songMid
+      const txNumericId = musicInfo.meta.songId ?? (musicInfo.meta as any).id
+      const songMid =
+        txNumericId != null && /^\d+$/.test(String(txNumericId))
+          ? String(txNumericId)
+          : musicInfo.meta.mid || musicInfo.meta.songId
       if (!songMid) {
         log.error('LIBRARY song_add_failed platform=tx stage=validate reason=invalid_param')
         toast('歌曲 mid 为空，无法添加')
@@ -215,40 +195,28 @@ export default forwardRef<MusicAddModalType, MusicAddModalProps>(({ onAdded }, r
         return
       }
 
-      const targetLikes = listInfo.dirid === 201
       if (isMove) {
         const sourcePlaylistId = fromListId.replace('tx__', '')
         txApi
           .addSongToPlaylist(toListId, [String(songMid)])
-          .then((result) => {
-            if (
-              !commitPlatformTracksWrite(account, targetLikes, () => {
-                if (targetLikes) result.confirmedIds.forEach(addTxLikedSong)
-              })
-            )
-              return
-
-            notifyPlaylistDetailChanged({ source: 'tx', listId: toListId })
+          .then(() => {
+            if (listInfo.dirid === 201) {
+              const txSongId = (musicInfo.meta as any).id
+              const isNumericId = txSongId && /^\d+$/.test(String(txSongId))
+              const likeKey = isNumericId ? String(txSongId) : songMid
+              addTxLikedSong(likeKey)
+            }
+            clearListDetailCache('tx', toListId)
+            global.app_event.playlist_updated({ source: 'tx', listId: toListId })
             return txApi.removeSongFromPlaylist(sourcePlaylistId, [String(songMid)])
           })
-          .then((result) => {
-            if (!result) return
-            const likes = userState.tx_subscribed_playlists.some(
-              (p) => p.dirid === 201 && String(p.tid) === sourcePlaylistId
-            )
-            if (
-              !commitPlatformTracksWrite(account, likes, () => {
-                if (likes) result.confirmedIds.forEach(removeTxLikedSong)
-              })
-            )
-              return
+          .then(() => {
             onAdded?.()
             toast(t('list_edit_action_tip_move_success'))
-
-            notifyPlaylistDetailChanged({ source: 'tx', listId: sourcePlaylistId })
+            clearListDetailCache('tx', sourcePlaylistId)
+            global.app_event.playlist_updated({ source: 'tx', listId: sourcePlaylistId })
           })
           .catch((err) => {
-            if (!isCurrentPlaylistAccount(account)) return
             log.error(
               `LIBRARY song_move_failed platform=tx listId=${toListId} songId=${songMid} reason=${err?.message ?? 'unknown'}`
             )
@@ -257,20 +225,18 @@ export default forwardRef<MusicAddModalType, MusicAddModalProps>(({ onAdded }, r
       } else {
         txApi
           .addSongToPlaylist(toListId, [String(songMid)])
-          .then((result) => {
-            if (
-              !commitPlatformTracksWrite(account, targetLikes, () => {
-                if (targetLikes) result.confirmedIds.forEach(addTxLikedSong)
-              })
-            )
-              return
-
+          .then(() => {
+            if (listInfo.dirid === 201) {
+              const txSongId = (musicInfo.meta as any).id
+              const isNumericId = txSongId && /^\d+$/.test(String(txSongId))
+              const likeKey = isNumericId ? String(txSongId) : songMid
+              addTxLikedSong(likeKey)
+            }
             onAdded?.()
             toast(t('list_edit_action_tip_add_success'))
-            notifyPlaylistDetailChanged({ source: 'tx', listId: toListId })
+            global.app_event.playlist_updated({ source: 'tx', listId: toListId })
           })
           .catch((err) => {
-            if (!isCurrentPlaylistAccount(account)) return
             log.error(
               `LIBRARY song_add_failed platform=tx listId=${toListId} songId=${songMid} reason=${err?.message ?? 'unknown'}`
             )
@@ -281,7 +247,6 @@ export default forwardRef<MusicAddModalType, MusicAddModalProps>(({ onAdded }, r
     }
 
     if (playlistType === 'kg') {
-      const account = capturePlaylistAccount('kg')
       if (!musicInfo) {
         log.error('LIBRARY song_add_failed platform=kg stage=validate reason=invalid_param')
         return
@@ -307,11 +272,6 @@ export default forwardRef<MusicAddModalType, MusicAddModalProps>(({ onAdded }, r
       const mixsongid =
         Number((musicInfo.meta as any)?.mixSongId) || Number(musicInfo.meta?.songId) || 0
 
-      const likeKey = songHash || String(musicInfo.meta.songId)
-      const isLikes = (id: string | number) =>
-        userState.kg_subscribed_playlists.some(
-          (p) => p.isFavorites && (String(p.listid) === String(id) || String(p.id) === String(id))
-        )
       if (isMove) {
         const sourcePlaylistId = fromListId.replace('kg__', '')
         addKgSongToPlaylist(kgCookie, toListId, {
@@ -321,42 +281,25 @@ export default forwardRef<MusicAddModalType, MusicAddModalProps>(({ onAdded }, r
           mixsongid,
         })
           .then((result) => {
-            if (!isCurrentPlaylistAccount(account)) return
             if (result.success) {
-              const likes = isLikes(toListId)
-              if (
-                !commitPlatformTracksWrite(account, likes, () => {
-                  if (likes) addKgLikedSong(likeKey)
-                })
-              )
-                return
-
-              notifyPlaylistDetailChanged({ source: 'kg', listId: toListId })
+              clearListDetailCache('kg', toListId)
+              global.app_event.playlist_updated({ source: 'kg', listId: toListId })
               return removeKgSongsFromPlaylist(kgCookie, Number(sourcePlaylistId), [songHash])
             } else {
               throw new Error(result.message || t('list_edit_action_tip_move_failed'))
             }
           })
           .then((result) => {
-            if (!isCurrentPlaylistAccount(account)) return
             if (result?.success) {
-              const likes = isLikes(sourcePlaylistId)
-              if (
-                !commitPlatformTracksWrite(account, likes, () => {
-                  if (likes) removeKgLikedSong(likeKey)
-                })
-              )
-                return
               onAdded?.()
               toast(t('list_edit_action_tip_move_success'))
-
-              notifyPlaylistDetailChanged({ source: 'kg', listId: sourcePlaylistId })
+              clearListDetailCache('kg', sourcePlaylistId)
+              global.app_event.playlist_updated({ source: 'kg', listId: sourcePlaylistId })
             } else {
               toast(result?.message || t('list_edit_action_tip_move_failed'))
             }
           })
           .catch((err) => {
-            if (!isCurrentPlaylistAccount(account)) return
             log.error(
               `LIBRARY song_move_failed platform=kg listId=${sourcePlaylistId} songId=${songHash} reason=${err?.message ?? 'unknown'}`
             )
@@ -370,23 +313,15 @@ export default forwardRef<MusicAddModalType, MusicAddModalProps>(({ onAdded }, r
           mixsongid,
         })
           .then((result) => {
-            if (!isCurrentPlaylistAccount(account)) return
             if (result.success) {
-              const likes = isLikes(toListId)
-              if (
-                !commitPlatformTracksWrite(account, likes, () => {
-                  if (likes) addKgLikedSong(likeKey)
-                })
-              )
-                return
               onAdded?.()
               toast(t('list_edit_action_tip_add_success'))
               const globalCollectionId = String(listInfo.id).replace('kg__', '')
-
+              clearListDetailCache('kg', globalCollectionId)
               const newCover = result.song?.cover
                 ? result.song.cover.replace('{size}', '400')
                 : undefined
-              notifyPlaylistDetailChanged({
+              global.app_event.playlist_updated({
                 source: 'kg',
                 listId: globalCollectionId,
                 addedSong: result.song,
@@ -400,7 +335,6 @@ export default forwardRef<MusicAddModalType, MusicAddModalProps>(({ onAdded }, r
             }
           })
           .catch((err) => {
-            if (!isCurrentPlaylistAccount(account)) return
             log.error(
               `LIBRARY song_add_failed platform=kg listId=${toListId} reason=${err?.message ?? 'unknown'}`
             )

@@ -1,6 +1,3 @@
-import { commitPlatformTracksWrite, refreshPlatformFavoriteSongs } from '@/core/platformPlaylists'
-import userState from '@/store/user/state'
-import { capturePlaylistAccount, isCurrentPlaylistAccount } from '@/core/platformPlaylistSession'
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import Dialog, { type DialogType } from '@/components/common/Dialog'
 import { toast } from '@/utils/tools'
@@ -14,16 +11,15 @@ import Button from '@/components/common/Button'
 import { getPlaylistType, savePlaylistType } from '@/utils/data'
 import wyApi from '@/utils/musicSdk/wy/user'
 import txApi from '@/utils/musicSdk/tx/user'
-import { resolveQQTrack } from '@/utils/musicSdk/tx/qqTrackIdentity'
 
 import { addSongsToPlaylist as kgBatchAddSongs } from '@/utils/musicSdk/kg/utils/api'
 import {
   addWyLikedSong,
+  updateWySubscribedPlaylistTrackCount,
   addTxLikedSong,
   addKgLikedSong,
-  updateWySubscribedPlaylistTrackCount,
 } from '@/store/user/action'
-import { notifyPlaylistDetailChanged } from '@/core/songlist'
+import { clearListDetailCache } from '@/core/songlist'
 import { Text, View } from 'react-native'
 import { useWySubscribedPlaylists, useKgSubscribedPlaylists, useWyUid } from '@/store/user/hook.ts'
 import { log } from '@/utils/log'
@@ -83,7 +79,6 @@ export default forwardRef<MusicMultiAddModalType, MusicMultiAddModalProps>(({ on
     dialogRef.current?.setVisible(false)
 
     if (playlistType === 'wy') {
-      const account = capturePlaylistAccount('wy')
       if (!selectedList.length) {
         log.error('LIBRARY song_add_failed platform=wy stage=validate reason=invalid_param')
         return
@@ -116,23 +111,20 @@ export default forwardRef<MusicMultiAddModalType, MusicMultiAddModalProps>(({ on
       const isLikedPlaylist = (name: string) => name.endsWith('喜欢的音乐')
 
       wyApi
-        .manipulatePlaylistTracks('add', toListId, songIds, account)
+        .manipulatePlaylistTracks('add', toListId, songIds)
         .then(() => {
-          const likes = isLikedPlaylist(listInfo.name)
-          if (
-            !commitPlatformTracksWrite(account, likes, () => {
-              if (likes) songIds.forEach(addWyLikedSong)
-              updateWySubscribedPlaylistTrackCount(toListId, songIds.length)
-            })
-          )
-            return
+          if (isLikedPlaylist(listInfo.name)) {
+            for (const songId of songIds) {
+              addWyLikedSong(songId)
+            }
+          }
           onAdded?.()
           toast(t('list_edit_action_tip_add_success'))
-
-          notifyPlaylistDetailChanged({ source: 'wy', listId: toListId })
+          updateWySubscribedPlaylistTrackCount(toListId, songIds.length)
+          clearListDetailCache('wy', toListId)
+          global.app_event.playlist_updated({ source: 'wy', listId: toListId })
         })
         .catch((err) => {
-          if (!isCurrentPlaylistAccount(account)) return
           log.error(
             `LIBRARY song_add_failed platform=wy listId=${toListId} count=${songIds.length} reason=${err?.message ?? 'unknown'}`
           )
@@ -142,7 +134,6 @@ export default forwardRef<MusicMultiAddModalType, MusicMultiAddModalProps>(({ on
     }
 
     if (playlistType === 'tx') {
-      const account = capturePlaylistAccount('tx')
       if (!selectedList.length) {
         log.error('LIBRARY song_add_failed platform=tx stage=validate reason=invalid_param')
         return
@@ -154,6 +145,21 @@ export default forwardRef<MusicMultiAddModalType, MusicMultiAddModalProps>(({ on
           `LIBRARY song_add_failed platform=tx stage=validate count=${nonTxSongs.length} reason=unsupported`
         )
         toast(`QQ歌单只能添加QQ音乐的歌曲，有${nonTxSongs.length}首歌曲不支持跨平台添加`)
+        return
+      }
+
+      const invalidSongs = selectedList.filter(
+        (m) =>
+          !(m.meta as any).mid &&
+          !(m.meta as any).songmid &&
+          !(m.meta as any).strMediaMid &&
+          !m.meta.songId
+      )
+      if (invalidSongs.length > 0) {
+        log.error(
+          `LIBRARY song_add_failed platform=tx stage=validate count=${invalidSongs.length} reason=invalid_param`
+        )
+        toast(`${invalidSongs.length}首歌曲 mid 为空，无法添加`)
         return
       }
 
@@ -169,8 +175,16 @@ export default forwardRef<MusicMultiAddModalType, MusicMultiAddModalProps>(({ on
       const songMeta: Record<string, { name: string; singer: string }> = {}
       const songMids = selectedList
         .map((m) => {
-          const track = resolveQQTrack(m)
-          const key = track.songId || track.songMid
+          const numericId = (m.meta as any).songId ?? (m.meta as any).id
+          const key =
+            numericId != null && /^\d+$/.test(String(numericId))
+              ? String(numericId)
+              : String(
+                  (m.meta as any).mid ||
+                    (m.meta as any).songmid ||
+                    (m.meta as any).strMediaMid ||
+                    m.meta.songId
+                )
           songMeta[key] = { name: m.name, singer: m.singer }
           return key
         })
@@ -179,25 +193,25 @@ export default forwardRef<MusicMultiAddModalType, MusicMultiAddModalProps>(({ on
       txApi
         .addSongToPlaylist(toListId, songMids, 0, songMeta)
         .then((res: any) => {
-          if (!isCurrentPlaylistAccount(account)) return
           console.log(
             `[TX_BATCH_ADD] event=api_resolved | submitted=${res?.resolvedCount ?? '?'} failed=${res?.failedCount ?? '?'} fixed=${res?.fixedSongs?.length ?? 0}`
           )
-          const likes = listInfo.dirid === 201
+          if (listInfo.dirid === 201) {
+            for (const music of selectedList) {
+              const txSongId = (music.meta as any).id
+              const isNumericId = txSongId && /^\d+$/.test(String(txSongId))
+              const likeKey = isNumericId
+                ? String(txSongId)
+                : String(music.meta.mid || music.meta.songId)
+              addTxLikedSong(likeKey)
+            }
+          }
+          clearListDetailCache('tx', toListId)
+          global.app_event.playlist_updated({ source: 'tx', listId: toListId })
           const failedCount = Number(res?.failedCount ?? 0)
           const resolvedCount = Number(res?.resolvedCount ?? songMids.length)
-          const fixedSongs = res?.fixedSongs ?? []
-          const confirmedIds: string[] = res.confirmedIds
-          if (
-            !commitPlatformTracksWrite(account, likes, () => {
-              if (likes) confirmedIds.forEach(addTxLikedSong)
-            })
-          )
-            return
-          if (likes && failedCount) void refreshPlatformFavoriteSongs(account).catch(() => {})
-
-          notifyPlaylistDetailChanged({ source: 'tx', listId: toListId })
           let fixedCount = 0
+          const fixedSongs = res?.fixedSongs ?? []
           if (fixedSongs.length > 0) {
             try {
               fixedCount = applyTxSongMetaFix(fixedSongs, selectedList)
@@ -212,17 +226,16 @@ export default forwardRef<MusicMultiAddModalType, MusicMultiAddModalProps>(({ on
           )
           toast(
             failedCount > 0
-              ? `已添加 ${resolvedCount} 首，${failedCount} 首未确认添加${fixedCount > 0 ? `，已自动修复 ${fixedCount} 首过期歌曲ID` : ''}`
+              ? `已添加 ${resolvedCount} 首，${failedCount} 首未能获取歌曲ID被跳过（可重试导入）${fixedCount > 0 ? `，已自动修复 ${fixedCount} 首过期歌曲ID` : ''}`
               : fixedCount > 0
                 ? `${t('list_edit_action_tip_add_success')}，已自动修复 ${fixedCount} 首过期歌曲ID`
                 : t('list_edit_action_tip_add_success')
           )
         })
         .then(() => {
-          if (isCurrentPlaylistAccount(account)) onAdded?.()
+          onAdded?.()
         })
         .catch((err) => {
-          if (!isCurrentPlaylistAccount(account)) return
           log.error(
             `LIBRARY song_add_failed platform=tx listId=${toListId} count=${songMids.length} reason=${err?.message ?? 'unknown'}`
           )
@@ -231,7 +244,6 @@ export default forwardRef<MusicMultiAddModalType, MusicMultiAddModalProps>(({ on
       return
     }
     if (playlistType === 'kg') {
-      const account = capturePlaylistAccount('kg')
       if (!selectedList.length) {
         log.error('LIBRARY song_add_failed platform=kg stage=validate reason=invalid_param')
         return
@@ -273,29 +285,20 @@ export default forwardRef<MusicMultiAddModalType, MusicMultiAddModalProps>(({ on
 
       kgBatchAddSongs(cookie, listid, songsInfo)
         .then((result) => {
-          if (!isCurrentPlaylistAccount(account)) return
-          if (!result.success) {
-            toast(result.message || t('list_edit_action_tip_add_failed'))
-            return
-          }
-          const likes = userState.kg_subscribed_playlists.some(
-            (p) => p.isFavorites && String(p.listid) === String(listid)
-          )
-          const confirmed = result.addedCount === songsInfo.length
-          if (
-            !commitPlatformTracksWrite(account, likes, () => {
-              if (likes && confirmed)
-                selectedList.forEach((m) => addKgLikedSong(m.meta.hash || m.meta.songId))
-            })
-          )
-            return
-          if (likes && !confirmed) void refreshPlatformFavoriteSongs(account).catch(() => {})
           onAdded?.()
-          toast(t('list_edit_action_tip_add_success'))
-          notifyPlaylistDetailChanged({ source: 'kg', listId: toListId })
+          if (result.success) {
+            selectedList.forEach((music) => {
+              if (music.meta.fee !== undefined) {
+                addKgLikedSong(String(music.meta.songId || music.meta.hash))
+              }
+            })
+            toast(t('list_edit_action_tip_add_success'))
+          } else {
+            toast(result.message || t('list_edit_action_tip_add_failed'))
+          }
+          global.app_event.playlist_updated({ source: 'kg', listId: toListId })
         })
         .catch((err) => {
-          if (!isCurrentPlaylistAccount(account)) return
           log.error(
             `LIBRARY song_batch_add_failed platform=kg listId=${listid} count=${selectedList.length} reason=${err?.message ?? 'unknown'}`
           )

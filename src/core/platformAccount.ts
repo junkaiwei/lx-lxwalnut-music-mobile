@@ -1,4 +1,3 @@
-import { capturePlaylistAccount, isCurrentPlaylistAccount } from '@/core/platformPlaylistSession'
 import AsyncStorage from '@react-native-async-storage/async-storage'
 import { useEffect, useState } from 'react'
 import { AppState } from 'react-native'
@@ -110,18 +109,18 @@ const getPlatformAccountView = (
   if (!normalized) return { status: 'loggedOut', profile: null }
   const record = records[platform]
   if (!record || record.cookieHash !== toMD5(normalized)) {
-    return { status: 'unchecked', profile: null }
+    return { status: 'unchecked', profile: platform === 'tx' ? null : (record?.profile ?? null) }
   }
   return { status: record.status, profile: record.profile }
 }
 
-const checkLegacyPlatformAccount = async (
-  platform: Exclude<PlatformAccountId, 'tx'>,
-  account: ReturnType<typeof capturePlaylistAccount>,
-  cookie: string
-) => {
+export const checkPlatformAccount = async (platform: PlatformAccountId) => {
   await loadRecords()
-  if (!isCurrentPlaylistAccount(account) || getCookie(platform) !== cookie) return
+  if (platform === 'tx') {
+    await qqAccount.run('verify')
+    return
+  }
+  const cookie = getCookie(platform)
   if (!cookie) {
     checkSeq.set(platform, (checkSeq.get(platform) ?? 0) + 1)
     delete records[platform]
@@ -151,11 +150,7 @@ const checkLegacyPlatformAccount = async (
 
   try {
     const profile = await fetchAccount(platform, cookie)
-    if (
-      checkSeq.get(platform) !== seq ||
-      !isCurrentPlaylistAccount(account) ||
-      getCookie(platform) !== cookie
-    ) {
+    if (checkSeq.get(platform) !== seq) {
       console.log(`[ACCOUNT] check_discarded platform=${platform} seq=${seq} reason=stale_result`)
       return
     }
@@ -175,11 +170,7 @@ const checkLegacyPlatformAccount = async (
       },
     }
   } catch (error) {
-    if (
-      checkSeq.get(platform) !== seq ||
-      !isCurrentPlaylistAccount(account) ||
-      getCookie(platform) !== cookie
-    ) {
+    if (checkSeq.get(platform) !== seq) {
       console.log(`[ACCOUNT] check_discarded platform=${platform} seq=${seq} reason=stale_error`)
       return
     }
@@ -199,36 +190,11 @@ const checkLegacyPlatformAccount = async (
   emitUpdate()
 }
 
-const checking = new Map<
-  PlatformAccountId,
-  {
-    version: number
-    cookie: string
-    task: Promise<void>
-  }
->()
-
-export const checkPlatformAccount = (platform: PlatformAccountId): Promise<void> => {
-  if (platform === 'tx')
-    return loadRecords()
-      .then(() => qqAccount.run('verify'))
-      .then(() => {})
-  const account = capturePlaylistAccount(platform)
-  const cookie = getCookie(platform)
-  const current = checking.get(platform)
-  if (current?.version === account.version && current.cookie === cookie) return current.task
-  const task = checkLegacyPlatformAccount(platform, account, cookie).finally(() => {
-    if (checking.get(platform)?.task === task) checking.delete(platform)
-  })
-  checking.set(platform, { version: account.version, cookie, task })
-  return task
-}
-
 let writingQQCookie = false
-const writeQQCookie = (cookie: string, source = settingState.setting['common.tx_cookie_source']) => {
+const writeQQCookie = (cookie: string) => {
   writingQQCookie = true
   try {
-    updateSetting({ 'common.tx_cookie': normalizeQQCookie(cookie), 'common.tx_cookie_source': cookie ? source : '' })
+    updateSetting({ 'common.tx_cookie': normalizeQQCookie(cookie) })
     settingActions.flushSetting()
   } finally {
     writingQQCookie = false
@@ -237,10 +203,9 @@ const writeQQCookie = (cookie: string, source = settingState.setting['common.tx_
 
 const qqAccount = createQQSession<PlatformAccountProfile>({
   getCookie: () => settingState.setting['common.tx_cookie'],
-  getLoginSource: () => settingState.setting['common.tx_cookie_source'] || undefined,
   writeCookie: writeQQCookie,
-  async verify(cookie, mode) {
-    const profile = await txUser.getUserInfo(cookie, mode)
+  async verify(cookie) {
+    const profile = await txUser.getUserInfo(cookie)
     return { name: profile.name, avatar: profile.avatar, userId: profile.uin }
   },
   renew: requestQQCredentialRenewal,
@@ -274,7 +239,7 @@ const registerQQAccount = () => {
   bindQQSession(qqAccount)
   let version = qqAccount.observe().version
   global.state_event.on('configUpdated', (keys: Array<keyof LX.AppSetting>) => {
-    if (!keys.includes('common.tx_cookie') && !keys.includes('common.tx_cookie_source')) return
+    if (!keys.includes('common.tx_cookie')) return
     const next = qqAccount.observe()
     if (next.version === version) return
     version = next.version
@@ -283,8 +248,8 @@ const registerQQAccount = () => {
     emitUpdate()
     void checkQQAccount('cookie')
   })
-  global.app_event.on('tx-cookie-set', (cookie: string, source?: 'web' | 'native') => {
-    writeQQCookie(cookie, source ?? '')
+  global.app_event.on('tx-cookie-set', (cookie: string) => {
+    writeQQCookie(cookie)
     void checkQQAccount('cookie')
   })
   AppState.addEventListener('change', (state) => {

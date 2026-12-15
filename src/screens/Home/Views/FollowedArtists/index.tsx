@@ -2,9 +2,7 @@ import { memo, useState, useCallback, useEffect } from 'react'
 import { View, FlatList, RefreshControl, Keyboard } from 'react-native'
 import ListItem from './ListItem'
 import { useWyFollowedArtists } from '@/store/user/hook.ts'
-import { refreshPlatformArtists } from '@/core/platformPlaylists'
-import { capturePlaylistAccount, isCurrentPlaylistAccount } from '@/core/platformPlaylistSession'
-import userState from '@/store/user/state'
+import wyApi from '@/utils/musicSdk/wy/user'
 import wyArtistApi from '@/utils/musicSdk/wy/artist'
 import { setWyFollowedArtists } from '@/store/user/action'
 import { createStyle, toast } from '@/utils/tools'
@@ -19,7 +17,6 @@ export const useFollowedArtistRows = () => {
   useEffect(() => {
     const pending = followedArtists.filter((a) => typeof a.songNum !== 'number')
     if (!pending.length) return
-    const account = capturePlaylistAccount('wy')
     let cancelled = false
     const fillSongNums = async () => {
       const songNums = new Map<string, number>()
@@ -35,9 +32,9 @@ export const useFollowedArtistRows = () => {
           })
         )
       }
-      if (cancelled || !songNums.size || !isCurrentPlaylistAccount(account)) return
+      if (cancelled || !songNums.size) return
       setWyFollowedArtists(
-        userState.wy_followed_artists.map((a) => {
+        followedArtists.map((a) => {
           const songNum = songNums.get(String(a.id))
           return songNum === undefined ? a : { ...a, songNum }
         })
@@ -51,14 +48,24 @@ export const useFollowedArtistRows = () => {
 
   const onRefresh = useCallback(() => {
     setLoading(true)
-    void refreshPlatformArtists()
+    wyApi
+      .getAllSublist()
+      .then((artists) => {
+        const songNumMap = new Map(followedArtists.map((a) => [String(a.id), a.songNum]))
+        setWyFollowedArtists(
+          artists.map((a) => {
+            const songNum = songNumMap.get(String(a.id))
+            return songNum === undefined ? a : { ...a, songNum }
+          })
+        )
+      })
       .catch((err) => {
         toast(`刷新失败: ${err.message}`)
       })
       .finally(() => {
         setLoading(false)
       })
-  }, [])
+  }, [followedArtists])
 
   return { artists: followedArtists, loading, onRefresh }
 }

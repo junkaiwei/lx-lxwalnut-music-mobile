@@ -145,25 +145,6 @@ export const setTxSubscribedPlaylists = (playlists: TxPlaylistInfo[]) => {
   global.state_event.txSubscribedPlaylistsChanged()
 }
 
-export const addTxSubscribedPlaylist = (playlist: TxPlaylistInfo) => {
-  if (
-    state.tx_subscribed_playlists.some(
-      (p) => p.id === playlist.id && p.isCollected === playlist.isCollected
-    )
-  )
-    return
-  setTxSubscribedPlaylists([playlist, ...state.tx_subscribed_playlists])
-}
-
-export const removeTxSubscribedPlaylist = (id: string, isCollected: boolean) => {
-  const key = `tx__${id.replace(/^tx__/, '')}`
-  const playlists = state.tx_subscribed_playlists
-  const updated = playlists.filter(
-    (p) => (p.id !== key && String(p.tid) !== key.slice(4)) || p.isCollected !== isCollected
-  )
-  if (updated.length !== playlists.length) setTxSubscribedPlaylists(updated)
-}
-
 export const setTxSubscribedAlbums = (albums: SubscribedAlbumInfo[]) => {
   state.tx_subscribed_albums = albums
   global.state_event.txSubscribedAlbumsChanged()

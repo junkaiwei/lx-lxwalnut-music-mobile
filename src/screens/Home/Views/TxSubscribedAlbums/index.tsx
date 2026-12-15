@@ -1,7 +1,8 @@
-import { refreshPlatformAlbums } from '@/core/platformPlaylists'
-import { memo, useState, useCallback } from 'react'
+import { memo, useState, useCallback, useEffect } from 'react'
 import { View, FlatList, RefreshControl } from 'react-native'
 import { useTxSubscribedAlbums } from '@/store/user/hook'
+import txUserApi from '@/utils/musicSdk/tx/user'
+import { setTxSubscribedAlbums } from '@/store/user/action'
 import { toast } from '@/utils/tools'
 import { useTheme } from '@/store/theme/hook'
 import ListItem from '../SubscribedAlbums/ListItem'
@@ -14,9 +15,17 @@ export const useTxSubscribedAlbumRows = () => {
   const cookie = useSettingValue('common.tx_cookie') as string
 
   const onRefresh = useCallback(() => {
-    if (!cookie) return
+    if (!cookie) {
+      setLoading(false)
+      setTxSubscribedAlbums([])
+      return
+    }
     setLoading(true)
-    void refreshPlatformAlbums('tx')
+    txUserApi
+      .getAllFavAlbums()
+      .then((albums) => {
+        setTxSubscribedAlbums(albums)
+      })
       .catch((err) => {
         toast(`刷新失败: ${err.message}`)
       })
@@ -24,6 +33,12 @@ export const useTxSubscribedAlbumRows = () => {
         setLoading(false)
       })
   }, [cookie])
+
+  useEffect(() => {
+    if (!albums.length && cookie) {
+      onRefresh()
+    }
+  }, [onRefresh, albums.length, cookie])
 
   return { albums, loading, onRefresh, enabled: !!cookie }
 }

@@ -168,7 +168,14 @@ export default memo(
     const moreButtonRef = useRef<TouchableOpacity>(null)
 
     const isWyLiked = useIsWyLiked(item.meta.songId)
-    const isTxLiked = useIsTxLiked(item)
+    const txSongId = (item.meta as any).id
+    const isNumericId = txSongId && /^\d+$/.test(String(txSongId))
+    const txSongMid = isNumericId
+      ? String(txSongId)
+      : (item.meta as any).songmid ||
+        (item.meta as any).strMediaMid ||
+        (typeof item.id === 'string' && item.id.startsWith('tx_') ? item.id.slice(3) : item.id)
+    const isTxLiked = useIsTxLiked(txSongMid)
     const isKgLiked = useIsKgLiked((item.meta as any).hash || item.meta.songId)
     const showLikeButton = item.source === 'wy' || item.source === 'tx' || item.source === 'kg'
     const isLiked =

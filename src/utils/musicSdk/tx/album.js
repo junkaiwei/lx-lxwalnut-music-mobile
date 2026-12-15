@@ -271,7 +271,6 @@ export default {
       const processedSongmid = songInfo.mid || songInfo.id
       const processedMeta = {
         songId: songInfo.id,
-        songType: songInfo.songType ?? songInfo.songtype ?? songInfo.type,
         id: songInfo.id,
         mid: songInfo.mid,
         songmid: processedSongmid,
@@ -301,7 +300,6 @@ export default {
         source: 'tx',
         interval: formatPlayTime(songInfo.interval),
         songId: songInfo.id,
-        songType: songInfo.songType ?? songInfo.songtype ?? songInfo.type,
         albumMid: songInfo.album?.mid ?? '',
         strMediaMid: songInfo.file.media_mid,
         songmid: songInfo.mid || songInfo.id,

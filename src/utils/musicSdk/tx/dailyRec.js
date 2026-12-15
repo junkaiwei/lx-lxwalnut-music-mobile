@@ -127,7 +127,6 @@ const transformSong = (item, index) => {
       interval: item.interval != null ? formatPlayTime(item.interval) : '',
       meta: {
         songId: item.mid,
-        songType: item.songType ?? item.songtype ?? item.type,
         albumName,
         albumId: albumMid,
         picUrl: img,
@@ -434,35 +433,31 @@ export default {
         }))
       }
 
-      if (!body || body.code !== 0) return ''
+      if (body?.code !== 0 || body.req_0?.code) throw new Error('获取QQ每日推荐失败')
 
-      /*
-        A matching shelf card may expose the playlist id in several places
-        (`id`, `dissid`, or nested extra info). Collect every candidate so the
-        caller can pick the one that actually resolves to a full playlist.
-      */
-      const ids = []
-      const pushId = (value) => {
+      const explicitIds = new Set()
+      const cardIds = new Set()
+      const pushId = (ids, value) => {
         const id = String(value ?? '').trim()
-        if (/^\d{6,}$/.test(id) && !ids.includes(id)) ids.push(id)
+        if (/^\d{6,}$/.test(id)) ids.add(id)
       }
       const shelves = body.req_0?.data?.v_shelf || []
       for (const shelf of shelves) {
         for (const niche of shelf.v_niche || []) {
           for (const card of niche.v_card || []) {
             if (!DAILY_PLAYLIST_TITLE_RE.test(String(card?.title || ''))) continue
-            pushId(card.id)
-            pushId(card.dissid)
-            pushId(card.extra?.dissid)
-            pushId(card.extra?.id)
-            pushId(card.jump_info?.dissid)
+            pushId(explicitIds, card.dissid)
+            pushId(explicitIds, card.extra?.dissid)
+            pushId(explicitIds, card.jump_info?.dissid)
+            pushId(cardIds, card.id)
+            pushId(cardIds, card.extra?.id)
           }
         }
       }
-      return ids
+      return [...new Set([...explicitIds, ...cardIds])]
     } catch (error) {
       txLog.warn(`daily_rec_playlist_not_found reason=unknown action=fallback_to_alternative`)
-      return []
+      throw error
     }
   },
 
