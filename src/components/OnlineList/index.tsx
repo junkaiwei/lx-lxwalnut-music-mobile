@@ -77,6 +77,7 @@ export interface OnlineListProps {
   /** Pressing a row joins the whole list into the play list instead of playing one song. */
   playListOnPress?: boolean
   onListUpdate?: ListProps['onListUpdate']
+  onFavoriteRemoved?: (item: LX.Music.MusicInfoOnline) => void
   isCreator?: boolean
   onChangePosition?: (info: SelectInfo) => void
   onToggleSource?: (info: SelectInfo) => void
@@ -123,6 +124,7 @@ export default forwardRef<OnlineListType, OnlineListProps>(
       playingId,
       playListOnPress,
       onListUpdate,
+      onFavoriteRemoved,
       isCreator = false,
       componentId: componentId_raw,
       useLocalData = false,
@@ -188,6 +190,25 @@ export default forwardRef<OnlineListType, OnlineListProps>(
       },
       [onListUpdate, pruneSelection]
     )
+
+    const heartListId = useLocalData ? undefined : listId
+    const heartListRef = useRef(heartListId)
+    const favoriteRemovedRef = useRef(onFavoriteRemoved)
+    heartListRef.current = heartListId
+    favoriteRemovedRef.current = onFavoriteRemoved
+    const handleHeart = useCallback((item: LX.Music.MusicInfoOnline) => {
+      const target = heartListRef.current
+      const write = item.source === 'wy'
+        ? handleLikeMusic(item, target)
+        : item.source === 'tx'
+          ? handleTxLikeMusic(item, target)
+          : item.source === 'kg'
+            ? handleKgLikeMusic(item, target)
+            : undefined
+      void write?.then((removedFromFavorites) => {
+        if (removedFromFavorites && target === heartListRef.current) favoriteRemovedRef.current?.(item)
+      })
+    }, [])
 
     useImperativeHandle(ref, () => ({
       setList(list, isAppend = false, showSource = false) {
@@ -528,6 +549,7 @@ export default forwardRef<OnlineListType, OnlineListProps>(
             <List
               ref={listRef}
               listId={listId}
+              onLike={handleHeart}
               locateListId={locateListId}
               onShowMenu={showMenu}
               selectionMode={selection.selectionMode}
@@ -592,15 +614,7 @@ export default forwardRef<OnlineListType, OnlineListProps>(
               void handleDislikeMusic(info.musicInfo, listId)
             }}
             onDownload={(info) => musicDownloadModalRef.current?.show(info.musicInfo)}
-            onLike={(info) => {
-              if (info.musicInfo.source === 'wy') {
-                handleLikeMusic(info.musicInfo)
-              } else if (info.musicInfo.source === 'tx') {
-                handleTxLikeMusic(info.musicInfo)
-              } else if (info.musicInfo.source === 'kg') {
-                handleKgLikeMusic(info.musicInfo)
-              }
-            }}
+            onLike={(info) => handleHeart(info.musicInfo)}
             onPlayMv={handlePlayMv}
             onClearCache={(info) => {
               void handleClearMusicCache(info.musicInfo)

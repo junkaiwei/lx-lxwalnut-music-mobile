@@ -1,4 +1,4 @@
-import userState, { type TxPlaylistInfo } from '@/store/user/state'
+import { getCachedOwnedPlaylist, type TxPlaylistInfo } from '@/store/user/state'
 /**
  * QQ Music user API module
  * Based on QQMusicApi-source project implementation
@@ -362,19 +362,16 @@ export default {
     if (readQQCookie(snapshot.cookie).identityConflict) {
       throw new Error('QQ音乐凭证中的账号标识冲突，请重新登录后再写入歌单')
     }
-    const choose = (entries: TxPlaylistInfo[], owned: (entry: TxPlaylistInfo) => boolean) => {
-      const entry = entries.find((item) => owned(item) && find(item))
+    const getTarget = (entry: TxPlaylistInfo | undefined) => {
       const dirId = positiveWireId(entry?.dirid)
       const tid = positiveWireId(entry?.tid ?? entry?.id)
       return dirId && tid ? { dirId, tid } : undefined
     }
-    if (userState.tx_playlist_account_version === snapshot.accountVersion) {
-      const cached = choose(userState.tx_subscribed_playlists, (item) => item.isCollected === false)
-      if (cached) return cached
-    }
+    const cached = getTarget(getCachedOwnedPlaylist(snapshot.accountVersion, find))
+    if (cached) return cached
     const playlists = await this.getUserPlaylists()
     if (!isCurrentQQAccount(snapshot)) throw new QQAuthenticationError()
-    return choose(playlists, (item) => !item.isCollected)
+    return getTarget(playlists.find((item: TxPlaylistInfo) => !item.isCollected && find(item)))
   },
 
   async resolvePlaylistWriteTarget(
@@ -724,7 +721,6 @@ export default {
         list: songs.map((song: any) => ({
           id: song.id,
           mid: String(song.id),
-          songType: song.songType ?? song.songtype ?? song.type,
           songmid: song.songmid || song.mid,
           name: song.title || song.name,
           singer: (song.singer || []).map((s: any) => s.name).join('/'),

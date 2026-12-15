@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import state from './state'
 import { capturePlaylistAccount } from '@/core/platformPlaylistSession'
-import { refreshPlatformLibrary, ensurePlatformPlaylists } from '@/core/platformPlaylists'
+import { ensurePlatformLibrary, ensurePlatformPlaylists } from '@/core/platformPlaylists'
 import { type PlaylistPlatform } from '@/core/platformPlaylistRequests'
 import { useSettingValue } from '@/store/setting/hook'
 import { log } from '@/utils/log'
@@ -18,7 +18,7 @@ export const useOnDemandPlatformPlaylists = (
   useEffect(() => {
     if (!active || source === 'local') return
     const request = includeExtras
-      ? refreshPlatformLibrary(source)
+      ? ensurePlatformLibrary(source)
       : ensurePlatformPlaylists(source, createdOnly)
     void request.catch((error: unknown) => {
       log.warn('LIBRARY playlist_refresh_failed platform=' + source + ' reason=' + String(error))

@@ -195,6 +195,13 @@ export const addKgLikedSong = (id: string | number) => {
 }
 export const removeKgLikedSong = (id: string | number) => {
   const strId = String(id)
+  const cached = state.kg_liked_files?.ids
+  const fileId = cached?.get(strId.toLowerCase())
+  if (cached && fileId) {
+    for (const [key, current] of cached) {
+      if (fileId === current) cached.delete(key)
+    }
+  }
   if (!state.kg_liked_song_ids.has(strId)) return
   state.kg_liked_song_ids.delete(strId)
   global.state_event.kgLikedListChanged()

@@ -133,6 +133,7 @@ export default memo(
     rowInfo,
     playingId,
     listId,
+    onLike,
     showCover = true,
     hideMenu = false,
     hideLike = false,
@@ -154,6 +155,7 @@ export default memo(
     rowInfo: RowInfo
     playingId?: string | null
     listId?: string
+    onLike?: (item: LX.Music.MusicInfoOnline) => void
     showCover?: boolean
     hideMenu?: boolean
     hideLike?: boolean
@@ -201,6 +203,7 @@ export default memo(
             : false
 
     const handleLike = () => {
+      if (onLike) return onLike(item)
       if (item.source === 'wy') {
         handleLikeMusic(item)
       } else if (item.source === 'tx') {
@@ -330,6 +333,7 @@ export default memo(
       prevProps.index === nextProps.index &&
       prevProps.showSource === nextProps.showSource &&
       prevProps.listId === nextProps.listId &&
+      prevProps.onLike === nextProps.onLike &&
       prevProps.playingId === nextProps.playingId &&
       prevProps.hideMenu === nextProps.hideMenu &&
       prevProps.hideLike === nextProps.hideLike &&

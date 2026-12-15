@@ -2,6 +2,7 @@ import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useSta
 import OnlineList, { type OnlineListType, type OnlineListProps } from '@/components/OnlineList'
 import {
   clearListDetail,
+  clearListDetailCache,
   getListDetail,
   getListDetailAll,
   setListDetail,
@@ -15,7 +16,7 @@ import playerState from '@/store/player/state'
 import { LIST_IDS } from '@/config/constant'
 import listState from '@/store/list/state'
 import { getListMusics } from '@/core/list'
-import { useOnDemandPlatformPlaylists, useTxSubscribedPlaylists } from '@/store/user/hook'
+import { useTxSubscribedPlaylists } from '@/store/user/hook'
 import { log } from '@/utils/log'
 import { logListHead } from '@/utils/debugLog'
 import { toast } from '@/utils/tools'
@@ -94,7 +95,6 @@ export default forwardRef<MusicListType, MusicListProps>(
       () => (loader ? loader.getAll() : getListDetailAll(info.source, info.id)),
       [loader, info.source, info.id]
     )
-    useOnDemandPlatformPlaylists(info.source === 'tx' ? 'tx' : 'local')
     const txPlaylists = useTxSubscribedPlaylists()
     const txId = 'tx__' + info.id.replace(/^tx__/, '')
     const txIsUserCreated =
@@ -545,6 +545,21 @@ export default forwardRef<MusicListType, MusicListProps>(
         })
     }
 
+    const handleFavoriteRemoved = useCallback((item: LX.Music.MusicInfoOnline) => {
+      if (isUnmountedRef.current) return
+      const list = fullListRef.current.filter((entry) => entry.id !== item.id)
+      if (list.length === fullListRef.current.length) return
+      fullListRef.current = list
+      clearListDetailCache(info.source, info.id)
+      const text = searchTextRef.current.trim()
+      listRef.current?.setList(text ? filterList(list, text, isFuzzySearch) : list)
+      const detail = songlistState.listDetailInfo
+      if (detail.source === info.source && detail.id === info.id) {
+        detail.list = list
+        detail.total = Math.max(0, detail.total - 1)
+      }
+    }, [info.id, info.source, isFuzzySearch])
+
     const handleListUpdate = useCallback((newList: LX.Music.MusicInfoOnline[]) => {
       if (isUnmountedRef.current) return
       songlistState.listDetailInfo.list = newList
@@ -558,6 +573,7 @@ export default forwardRef<MusicListType, MusicListProps>(
         onRefresh={handleRefresh}
         onLoadMore={handleLoadMore}
         onListUpdate={handleListUpdate}
+        onFavoriteRemoved={handleFavoriteRemoved}
         listId={locateKey}
         locateListId={locateKey}
         isCreator={finalIsCreator}

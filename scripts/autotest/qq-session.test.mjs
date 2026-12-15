@@ -1149,7 +1149,7 @@ test('QQ detail handles complete pages and rejects repetitions, missing pages, a
 const playlistStore = (q, user, initial = [], platformMocks = {}) => {
   const events = []
   const config = []
-  const { default: state } = load('src/store/user/state.ts', {})
+  const { default: state, getCachedOwnedPlaylist } = load('src/store/user/state.ts', {})
   state.tx_subscribed_playlists = initial
   const storeEvent = new Proxy(
     {
@@ -1218,7 +1218,7 @@ const playlistStore = (q, user, initial = [], platformMocks = {}) => {
     globals
   )
   core.observePlatformPlaylistAccounts()
-  return { ...core, ...session, ...actions, state, events, config, requests }
+  return { ...core, ...session, ...actions, state, getCachedOwnedPlaylist, events, config, requests }
 }
 
 test('refresh after QQ playlist creation includes both groups and reads all favorite pages', async () => {
@@ -1239,7 +1239,7 @@ test('refresh after QQ playlist creation includes both groups and reads all favo
     Array.from(local.state.tx_subscribed_playlists, (p) => p.id),
     ['tx__10', 'tx__21', 'tx__22']
   )
-  assert.equal(local.events.length, 1)
+  assert.equal(local.events.length, 2)
 })
 
 test('a failed complete refresh keeps existing QQ favorites', async () => {
@@ -1257,8 +1257,9 @@ test('a failed complete refresh keeps existing QQ favorites', async () => {
   const existing = local.state.tx_subscribed_playlists
   assert.equal(existing[0], favorite)
   await assert.rejects(local.refreshPlatformPlaylists('tx'), /connection failed/)
-  assert.equal(local.state.tx_subscribed_playlists, existing)
-  assert.equal(local.events.length, 0)
+  assert.deepEqual(Array.from(local.state.tx_subscribed_playlists, (p) => p.id), ['tx__12', 'tx__23'])
+  assert.equal(local.state.tx_subscribed_playlists[1], favorite)
+  assert.equal(local.events.length, 1)
 })
 
 test('late QQ playlist refresh does not publish data from an account that was replaced', async () => {
@@ -1289,7 +1290,7 @@ test('deleting or uncollecting a QQ playlist updates the intended group and noti
   assert.equal(local.events.length, 2)
 })
 
-const pendingPlaylistWrite = (q, { state, requests } = {}) => {
+const pendingPlaylistWrite = (q, { state, getCachedOwnedPlaylist, requests } = {}) => {
   const sent = pause()
   const reply = pause()
   const calls = []
@@ -1297,7 +1298,7 @@ const pendingPlaylistWrite = (q, { state, requests } = {}) => {
   const log = { warn() {}, error() {} }
   const { default: user } = load('src/utils/musicSdk/tx/user.ts', {
     '@/core/platformPlaylistRequests': requests ?? playlistRequestModule,
-    ...(state && { '@/store/user/state': { __esModule: true, default: state } }),
+    ...(state && { '@/store/user/state': { __esModule: true, default: state, getCachedOwnedPlaylist } }),
     '../../request': {
       httpFetch: (_, { body }) => {
         if (body.req_0.method === 'GetPlaylistByUin') {
@@ -1693,7 +1694,7 @@ test('refresh in progress is shared; an old completion cannot clear its post-wri
     [existing]
   )
   const r1 = local.refreshPlatformPlaylists('tx')
-  assert.equal(local.refreshPlatformPlaylists('tx'), r1)
+  const joined = local.refreshPlatformPlaylists('tx')
   await tick()
   await local.deletePlatformPlaylist(
     local.capturePlaylistAccount('tx'),
@@ -1705,11 +1706,11 @@ test('refresh in progress is shared; an old completion cannot clear its post-wri
   assert.notEqual(r2, r1)
   await tick()
   first.resolve([{ id: '12' }])
-  await r1
+  await Promise.all([r1, joined])
   assert.equal(local.state.tx_subscribed_playlists.length, 0)
-  assert.equal(local.refreshPlatformPlaylists('tx'), r2)
+  const secondJoined = local.refreshPlatformPlaylists('tx')
   second.resolve([{ id: '22' }])
-  await r2
+  await Promise.all([r2, secondJoined])
   assert.deepEqual(
     Array.from(local.state.tx_subscribed_playlists, (p) => p.id),
     ['tx__22']
@@ -1929,33 +1930,53 @@ test('foreground cold boot keeps the original QQ preload scope without blocking 
   )
 })
 
-test('opening QQ during cold preload requests the full list and ignores the late partial read', async () => {
-  const old = pause()
-  let owned = 0
-  let collected = 0
+test('opening QQ during cold preload joins pending created, likes and albums, then loads only collected', async () => {
+  const pending = pause()
+  const calls = []
   const local = playlistStore(harness(), {
-    getUserPlaylists: () => (++owned === 1 ? old.promise : Promise.resolve([{ id: '20' }])),
+    getUserPlaylists: () => { calls.push('owned'); return pending.promise },
     getFavPlaylists: async () => {
-      collected++
+      calls.push('collected')
       return { list: [{ id: '21', isCollected: true }] }
     },
-    getFavSongs: async () => ({ list: [] }),
-    getAllFavAlbums: async () => [],
+    getFavSongs: async () => { calls.push('likes'); return { list: [] } },
+    getAllFavAlbums: async () => { calls.push('albums'); return [] },
   })
   local.initPlatformUserData()
   await tick()
-  assert.equal(owned, 1)
-  assert.equal(collected, 0)
-  const opened = local.refreshPlatformPlaylists('tx')
-  assert.equal(local.refreshPlatformPlaylists('tx'), opened)
-  await opened
-  old.resolve([{ id: '10' }])
+  assert.deepEqual(calls, ['owned', 'likes', 'albums'])
+  const opened = local.ensurePlatformLibrary('tx')
+  const joined = local.ensurePlatformLibrary('tx')
   await tick()
-  assert.equal(collected, 1)
-  assert.deepEqual(
-    Array.from(local.state.tx_subscribed_playlists, (p) => p.id),
-    ['tx__20', 'tx__21']
-  )
+  assert.deepEqual(calls, ['owned', 'likes', 'albums', 'collected'])
+  assert.deepEqual(Array.from(local.state.tx_subscribed_playlists, (p) => p.id), ['tx__21'])
+  pending.resolve([{ id: '10' }])
+  await Promise.all([opened, joined])
+  await local.ensurePlatformLibrary('tx')
+  assert.deepEqual(calls, ['owned', 'likes', 'albums', 'collected'])
+  assert.deepEqual(Array.from(local.state.tx_subscribed_playlists, (p) => p.id), ['tx__10', 'tx__21'])
+})
+
+test('Mine retries only each resource without a successful load and explicit refresh still reloads all', async () => {
+  const calls = { owned: 0, collected: 0, likes: 0, albums: 0 }
+  const local = playlistStore(harness(), {
+    getUserPlaylists: async () => { calls.owned++; return [] },
+    getFavPlaylists: async () => {
+      if (++calls.collected === 1) throw new Error('collections not available')
+      return { list: [], total: 0 }
+    },
+    getFavSongs: async () => { calls.likes++; return { list: [] } },
+    getAllFavAlbums: async () => {
+      if (++calls.albums === 1) throw new Error('albums not available')
+      return []
+    },
+  })
+  await assert.rejects(local.ensurePlatformLibrary('tx'))
+  await local.ensurePlatformLibrary('tx')
+  await local.ensurePlatformLibrary('tx')
+  assert.deepEqual(calls, { owned: 1, collected: 2, likes: 1, albums: 2 })
+  await local.refreshPlatformLibrary('tx')
+  assert.deepEqual(calls, { owned: 2, collected: 3, likes: 2, albums: 3 })
 })
 
 test('a failed or unfinished likes load is not marked ready; the first good read marks it ready', async () => {
@@ -2089,16 +2110,17 @@ test('NetEase reads still retry and the credential cannot change their target ac
   assert.deepEqual(received, ['MUSIC_U=account-a', 'MUSIC_U=account-a'])
 })
 
-const likeActionHarness = async (kg) => {
+const likeActionHarness = async (kg, tx) => {
   const settings = {
     'common.wy_cookie': 'MUSIC_U=account-a',
+    ...(tx && { 'common.tx_cookie': payload() }),
     ...(kg && { 'common.kg_cookie': 'userid=7; token=test' }),
   }
   let snapshot = pause()
   let readCount = 0
   const log = { error() {}, warn() {} }
   const q = harness()
-  const local = playlistStore(q, {}, [], {
+  const local = playlistStore(q, tx ?? {}, [], {
     settings,
     kg,
     wy: {
@@ -2110,6 +2132,7 @@ const likeActionHarness = async (kg) => {
   })
   const write = pause()
   const seen = []
+  const toasts = []
   const actions = load(
     'src/components/OnlineList/listAction.ts',
     {
@@ -2129,7 +2152,7 @@ const likeActionHarness = async (kg) => {
       '@/utils/musicSdk/wy/artist': {},
       '@/utils/musicSdk/wy/utils/crypto.js': {},
       '@/navigation': {},
-      '@/utils/musicSdk/tx/user': {},
+      '@/utils/musicSdk/tx/user': { __esModule: true, default: tx ?? {} },
       '@/utils/musicSdk/tx/qqTrackIdentity': qqTrackIdentity,
       '@/utils/musicSdk/kg/utils/api': kg ?? {},
       '@/core/platformPlaylistSession': local,
@@ -2145,7 +2168,7 @@ const likeActionHarness = async (kg) => {
           },
         },
       },
-      '@/utils/tools': { toast() {} },
+      '@/utils/tools': { toast: message => toasts.push(message) },
       '@/utils/log': { log },
     },
     { global: { i18n: { t: (key) => key }, lx: { isEnableLog: false } } }
@@ -2154,6 +2177,8 @@ const likeActionHarness = async (kg) => {
     ...local,
     actions,
     seen,
+    toasts,
+    settings,
     write,
     first: snapshot,
     replaceRead() {
@@ -2174,20 +2199,21 @@ for (const success of [true, false]) {
       const song = { source: 'wy', meta: { songId: 42 } }
       const account = f.capturePlaylistAccount('wy')
       const initial = f.refreshPlatformFavoriteSongs(account)
+      const write = f.actions.handleLikeMusic(song)
       await f.actions.handleLikeMusic(song)
       await tick()
       assert.deepEqual(f.seen, [])
       assert.equal(f.reads(), 1)
       f.first.resolve([42])
       await initial
+      await tick()
+      assert.deepEqual(f.seen, [[42, false]])
       assert(f.state.wy_liked_song_ids.has('42'))
 
       const reread = f.replaceRead()
       const old = f.refreshPlatformFavoriteSongs(account)
       assert.equal(old, f.refreshPlatformFavoriteSongs(account))
       await tick()
-      const write = f.actions.handleLikeMusic(song)
-      assert.deepEqual(f.seen, [[42, false]])
       assert(f.state.wy_liked_song_ids.has('42'))
       if (success) f.write.resolve(wyOk)
       else f.write.reject(new Error('write failed'))
@@ -2288,9 +2314,12 @@ test('QQ ownership falls back to the authenticated directory for a missing, coll
   for (const mode of ['missing', 'collected', 'previous-account']) {
     const q = harness()
     const local = playlistStore(q, {
-      getUserPlaylists: async () => mode === 'missing' ? [] : [
-        { id: '12', tid: 12, dirid: 55, isCollected: mode === 'collected' },
-      ],
+      getUserPlaylists: async () => mode === 'previous-account'
+        ? [{ id: '12', tid: 12, dirid: 55, isCollected: false }]
+        : [],
+      getFavPlaylists: async () => ({
+        list: mode === 'collected' ? [{ id: '12', tid: 12, dirid: 55, isCollected: true }] : [],
+      }),
     })
     await local.refreshPlatformPlaylists('tx')
     if (mode === 'previous-account') q.replace(payload('22222'))
@@ -2333,17 +2362,15 @@ test('QQ ensure recognizes cold-created and empty complete results, not just a n
   await local.refreshPlatformPlaylists('tx', undefined, true)
   await local.ensurePlatformPlaylists('tx', true)
   assert.deepEqual([createdCalls, favCalls], [1, 0])
-  const detail = local.ensurePlatformPlaylists('tx')
-  assert.equal(local.ensurePlatformPlaylists('tx'), detail)
-  await detail
+  await Promise.all([local.ensurePlatformPlaylists('tx'), local.ensurePlatformPlaylists('tx')])
   await local.ensurePlatformPlaylists('tx')
-  assert.deepEqual([createdCalls, favCalls], [2, 1])
+  assert.deepEqual([createdCalls, favCalls], [1, 1])
   await local.refreshPlatformPlaylists('tx')
-  assert.deepEqual([createdCalls, favCalls], [3, 2])
+  assert.deepEqual([createdCalls, favCalls], [2, 2])
   q.replace(payload('33333'))
   for (const config of local.config) config(['common.tx_cookie'])
   await local.ensurePlatformPlaylists('tx')
-  assert.deepEqual([createdCalls, favCalls], [4, 3])
+  assert.deepEqual([createdCalls, favCalls], [3, 3])
 })
 
 test('QQ directory confirmation, not a stale display flag, scopes direct writes to the likes refresh', async () => {
@@ -2587,11 +2614,117 @@ test('KG uncertain batch readiness blocks stale heart writes until an explicit i
     await f.actions.handleKgLikeMusic(song)
     await tick()
     assert.equal(reads, 2)
-    assert.deepEqual(writes, [])
     assert.equal(f.arePlatformLikesReady(account), true)
-    assert.equal(f.state.kg_liked_song_ids.has('new-song'), true)
-    await f.actions.handleKgLikeMusic(song)
     assert.deepEqual(writes, [2])
+    assert.equal(reads, 2)
     assert.equal(f.state.kg_liked_song_ids.has('new-song'), false)
   }
+})
+
+
+test('heart on the active account’s own liked playlist unlikes directly before liked IDs are loaded', async () => {
+  const f = await likeActionHarness()
+  const account = f.capturePlaylistAccount('wy')
+  await f.refreshPlatformPlaylists('wy', account)
+  f.state.wy_uid = '17'
+  f.state.wy_subscribed_playlists = [{ id: 99, userId: 17, name: '喜欢的音乐', specialType: 5 }]
+  const action = f.actions.handleLikeMusic({ source: 'wy', id: 'wy_42', meta: { songId: 42 } }, 'wy__99')
+  assert.equal(f.reads(), 0)
+  assert.deepEqual(f.seen, [[42, false]])
+  f.write.resolve(wyOk)
+  assert.equal(await action, true)
+})
+
+test('failed likes preload or a switched account never writes the queued heart action', async () => {
+  for (const switched of [false, true]) {
+    const f = await likeActionHarness()
+    const action = f.actions.handleLikeMusic({ source: 'wy', id: 'wy_42', meta: { songId: 42 } })
+    await tick()
+    if (switched) {
+      f.settings['common.wy_cookie'] = 'MUSIC_U=account-b'
+      f.capturePlaylistAccount('wy')
+      f.first.resolve([42])
+    } else f.first.reject(new Error('likes unavailable'))
+    await action
+    assert.deepEqual(f.seen, [])
+    assert.equal(f.toasts.length, switched ? 0 : 1)
+  }
+})
+
+test('QQ favorites use the active directory for direct unlike, ordinary contexts use the shared liked read', async () => {
+  for (const listId of ['tx__99', 'tx__100', 'search', undefined]) {
+    let reads = 0
+    const writes = []
+    const pending = pause()
+    const f = await likeActionHarness(undefined, {
+      getUserPlaylists: async () => [{ id: '99', tid: 99, dirid: 201, isCollected: false }],
+      getFavSongs: () => {
+        reads++
+        return pending.promise
+      },
+      likeSong: async (id, like) => { writes.push([id, like]); return true },
+    })
+    const account = f.capturePlaylistAccount('tx')
+    await f.refreshPlatformPlaylists('tx', account, true)
+    const action = f.actions.handleTxLikeMusic({
+      source: 'tx', id: 'tx_42', meta: { songId: '42' },
+    }, listId)
+    if (listId === 'tx__99') assert.equal(reads, 0)
+    else {
+      await tick()
+      assert.equal(reads, 1)
+      assert.deepEqual(writes, [])
+      pending.resolve({ list: [{ mid: '42' }], hasMore: false })
+    }
+    assert.equal(await action, listId === 'tx__99')
+    assert.deepEqual(writes, [['42', false]])
+    assert.equal(f.state.tx_liked_song_ids.has('42'), false)
+  }
+})
+
+test('a normal NetEase playlist with a favorites-looking name still waits and toggles the heart', async () => {
+  const f = await likeActionHarness()
+  await f.refreshPlatformPlaylists('wy')
+  f.state.wy_uid = '17'
+  f.state.wy_subscribed_playlists = [{ id: 99, userId: 17, name: '周末喜欢的音乐', specialType: 0 }]
+  const action = f.actions.handleLikeMusic({ source: 'wy', id: 'wy_42', meta: { songId: 42 } }, 'wy__99')
+  await tick()
+  assert.equal(f.reads(), 1)
+  assert.deepEqual(f.seen, [])
+  f.first.resolve([])
+  await tick()
+  assert.deepEqual(f.seen, [[42, true]])
+  f.write.resolve(wyOk)
+  await action
+})
+
+test('KuGou explicit unlike only looks up a missing fileId, following a full page with no reliable total', async () => {
+  const offsets = []
+  const writes = []
+  const f = await likeActionHarness({
+    getUserPlaylists: async () => ({
+      success: true, data: { createdList: [{ id: 'c', listid: 7, isFavorites: true }], collectedList: [] },
+    }),
+    getPlaylistSongs: async (_, id, page) => {
+      assert.equal(id, 'c')
+      offsets.push(page)
+      const list = page === 1
+        ? Array.from({ length: 500 }, (_, i) => ({ hash: 'other-' + i, fileId: i + 10 }))
+        : [{ hash: 'liked-song', fileId: 810 }]
+      return { success: true, data: { list, total: list.length } }
+    },
+    removeSongsFromPlaylist: async (_, listId, fileIds) => {
+      assert.equal(listId, 7)
+      writes.push(...fileIds)
+      return { success: true }
+    },
+  })
+  await f.refreshPlatformPlaylists('kg')
+  const account = f.capturePlaylistAccount('kg')
+  const song = { id: 'kg_liked-song', source: 'kg', meta: { songId: 'liked-song', hash: 'liked-song' } }
+  assert.equal(f.arePlatformLikesReady(account), false)
+  assert.equal(await f.actions.handleKgLikeMusic(song, 'kg__c'), true)
+  assert.equal(f.arePlatformLikesReady(account), false)
+  assert.deepEqual(offsets, [1, 2])
+  assert.deepEqual(writes, [810])
 })

@@ -14,7 +14,6 @@ import ActionBar from './ActionBar'
 import syncSourceList from '@/core/syncSourceList'
 import {
   commitPlaylistWrite,
-  ensurePlatformPlaylists,
   removePlatformPlaylistFromStore,
 } from '@/core/platformPlaylists'
 import { capturePlaylistAccount, isCurrentPlaylistAccount } from '@/core/platformPlaylistSession'
@@ -36,6 +35,7 @@ import { setPlaylistTitle, requestFullscreenDetail, releaseFullscreenDetail } fr
 import commonState from '@/store/common/state'
 import {
   useIsWyPlaylistSubscribed,
+  useOnDemandPlatformPlaylists,
   useTxSubscribedPlaylists,
   useWySubscribedPlaylists,
   useWyUid,
@@ -109,7 +109,6 @@ const ListHeader = ({
   const txPlaylists = useTxSubscribedPlaylists()
   const [kgSubscribed, setKgSubscribed] = useState(false)
   const txCookie = useSettingValue('common.tx_cookie')
-  const txAccountVersion = capturePlaylistAccount('tx').version
   const txPlaylistId = String(info.id).replace(/^tx__/, '')
   const isSubscribed =
     info.source === 'wy'
@@ -159,11 +158,6 @@ const ListHeader = ({
     () => Boolean(findCollectedList(info.id, info.source)),
     [info.id, info.source]
   )
-
-  useEffect(() => {
-    if (!showSubscribe || info.source !== 'tx') return
-    void ensurePlatformPlaylists('tx').catch(() => {})
-  }, [showSubscribe, info.source, txAccountVersion])
 
   const toggleSubscribe = useCallback(() => {
     const newSubState = !isSubscribed
@@ -433,6 +427,9 @@ export default ({
   showBack?: boolean
   collectedView?: boolean
 }) => {
+  useOnDemandPlatformPlaylists(info.source === 'tx' && !useLocalData ? 'tx' : 'local', {
+    createdOnly: !showSubscribe,
+  })
   const musicListRef = useRef<MusicListType>(null)
   const musicPositionModalRef = useRef<MusicPositionModalType>(null)
   const musicToggleModalRef = useRef<MusicToggleModalType>(null)
