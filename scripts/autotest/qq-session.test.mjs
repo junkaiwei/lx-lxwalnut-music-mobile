@@ -2770,7 +2770,7 @@ test('QQ favorites use the active directory for direct unlike, ordinary contexts
   }
 })
 
-test('QQ ignores rapid reversal after a confirmed add, without queuing or rereading likes', async () => {
+test('QQ ignores reversal throughout a 50-tap burst after a confirmed add, without queuing or rereading likes', async () => {
   let now = NOW
   let reads = 0
   const writes = []
@@ -2807,7 +2807,7 @@ test('QQ ignores rapid reversal after a confirmed add, without queuing or reread
   assert.equal(f.state.tx_liked_song_ids.has('42'), true)
   const addedAt = now
 
-  for (let ms = 100; ms < 1200; ms += 200) {
+  for (let ms = 100; ms < 10_000; ms += 200) {
     now = addedAt + ms
     await heart()
     assert.equal(f.state.tx_liked_song_ids.has('42'), true)
@@ -2817,7 +2817,7 @@ test('QQ ignores rapid reversal after a confirmed add, without queuing or reread
   assert.equal(reads, 1)
   assert.deepEqual(f.toasts, ['like_success', 'like_success'])
 
-  now = addedAt + 1200
+  now = addedAt + 9900 + 2000
   await heart()
   assert.deepEqual(writes, [['42', true], ['43', true], ['42', false]])
   assert.equal(f.state.tx_liked_song_ids.has('42'), false)
