@@ -414,7 +414,7 @@ export const requestQQCredentialRenewal = async (cookie: string): Promise<QQRene
       data.openid !== get('psrf_qqopenid')) return { result: 'unknown' }
 
   const createdAt = Number(data.musickeyCreateTime) || Math.floor(Date.now() / 1000)
-  const validFor = Number(data.keyExpiresIn)
+  const validFor = Number(data.keyExpiresIn ?? data.key_expires_in)
   const nonEmpty = (value: unknown) => (typeof value === 'string' ? value : '')
   const updated = mergeQQCookie(cookie, {
     qqmusic_key: nextKey,
@@ -423,6 +423,7 @@ export const requestQQCredentialRenewal = async (cookie: string): Promise<QQRene
     psrf_musickey_createtime: String(createdAt),
     psrf_musickey_expiresAt: validFor > 0 ? String(createdAt + validFor) : null,
     key_expires_in: null,
+    keyExpiresIn: null,
     ...(webRefresh
       ? {
           psrf_qqrefresh_token: nonEmpty(data.refresh_token),

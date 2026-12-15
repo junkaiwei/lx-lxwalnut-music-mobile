@@ -522,7 +522,7 @@ test('business rejection from an old A request cannot affect the new A session',
 
 test('web renewal uses the verified QQ request format and merges sparse or 72-hour credentials', async () => {
   let responseCode = 0
-  let keyExpiresIn
+  let expiryFields = {}
   let bodySent = ''
   const logs = []
   const { requestQQCredentialRenewal } = load('src/utils/musicSdk/tx/login.ts', {
@@ -544,7 +544,7 @@ test('web renewal uses the verified QQ request format and merges sparse or 72-ho
               data: {
                 musickey: 'fake-new',
                 musickeyCreateTime: NOW / 1000,
-                keyExpiresIn,
+                ...expiryFields,
                 refresh_token: 'fake-new-refresh==&x=1',
               },
             },
@@ -581,13 +581,21 @@ test('web renewal uses the verified QQ request format and merges sparse or 72-ho
   assert.equal(merged.get('psrf_musickey_expiresAt'), '')
   assert.equal((await requestQQCredentialRenewal(payload(id))).result, 'ok')
   assert.equal(JSON.parse(bodySent).comm.tmeLoginType, 2)
-  keyExpiresIn = 259200
+  expiryFields = { keyExpiresIn: 259200 }
   const timed = await requestQQCredentialRenewal(original)
   assert.equal(timed.result, 'ok')
   assert.equal(
     parseQQCookieCredential(timed.cookie).get('psrf_musickey_expiresAt'),
     String(NOW / 1000 + 259200)
   )
+  expiryFields = { key_expires_in: 259200 }
+  const snakeCase = await requestQQCredentialRenewal(original + '; keyExpiresIn=604800; key_expires_in=604800')
+  assert.equal(snakeCase.result, 'ok')
+  const renewed = parseQQCookieCredential(snakeCase.cookie)
+  assert.equal(renewed.get('psrf_musickey_expiresAt'), String(NOW / 1000 + 259200))
+  assert.equal(renewed.get('keyExpiresIn'), '')
+  assert.equal(renewed.get('key_expires_in'), '')
+  assert.equal(qqRenewalDue(snakeCase.cookie, NOW + 258000 * 1000), true)
   assert.ok(!logs.join('\n').includes('fake-new'))
   responseCode = 1000
   assert.equal((await requestQQCredentialRenewal(original)).result, 'rejected')
