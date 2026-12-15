@@ -355,11 +355,11 @@ const load = (path, mocks, globals = {}, extra = '') => {
 const detailResult = (ids, page = 1, total = ids.length, limit = 30) => ({
   list: ids.map(id => ({ id })), total, page, limit,
 })
-const detailFixture = (read, onUpdated = () => {}) => {
+const detailFixture = (read, detailState = {}) => {
   let version = 1
   const {
-    getListDetail, getListDetailAll, clearListDetailCache,
-    notifyPlaylistDetailChanged, updatePlaylistDetailAfterWrite,
+    getListDetail, getListDetailAll, clearListDetailCache, markPlaylistDetailStale,
+    needsPlaylistPageRebuild, getFreshPlaylistPrefix, capturePlaylistDetailRead, getPlaylistDetailGeneration, applyCachedPlaylistMetadata,
   } = load(
     'src/core/songlist.ts',
     {
@@ -367,7 +367,7 @@ const detailFixture = (read, onUpdated = () => {}) => {
         capturePlaylistAccount: source => ({ source, version }),
         isCurrentPlaylistAccount: account => account.version === version,
       },
-      '@/store/songlist/state': {},
+      '@/store/songlist/state': detailState,
       '@/store/songlist/action': {},
       '@/store/user/state': { kg_subscribed_playlists: [{ id: 'global-kg-id', listid: 12, isFavorites: true }] },
       '@/utils': { deduplicationList: list => list, toNewMusicInfo: value => value },
@@ -376,9 +376,9 @@ const detailFixture = (read, onUpdated = () => {}) => {
       ])),
       '@/utils/debugLog': { logListHead() {} },
     },
-    { global: { app_event: { playlist_updated: onUpdated } } }
+    { global: {} }
   )
-  return { getListDetail, getListDetailAll, clearListDetailCache, notifyPlaylistDetailChanged, updatePlaylistDetailAfterWrite, switchAccount: () => { version++ } }
+  return { getListDetail, getListDetailAll, clearListDetailCache, markPlaylistDetailStale, needsPlaylistPageRebuild, getFreshPlaylistPrefix, capturePlaylistDetailRead, getPlaylistDetailGeneration, applyCachedPlaylistMetadata, switchAccount: () => { version++ } }
 }
 
 test('forced playlist detail refresh requests the current page even when cached', async () => {
@@ -390,22 +390,79 @@ test('forced playlist detail refresh requests the current page even when cached'
   assert.equal((await f.getListDetailAll('tx', '12', true))[0].id, 3)
 })
 
-test('playlist write invalidates once before the online detail and local replica share the new request', async () => {
+test('a fresh confirmed empty playlist is accepted by every cached platform detail', async () => {
+  const view = readFileSync(new URL('../../src/screens/SonglistDetail/MusicList.tsx', import.meta.url), 'utf8')
+  assert.match(view, /if \(!fresh\.list\.length && fresh\.total !== 0\) return\s+displayedGeneration.current = fetchedGeneration\s+const result = mergeLoadedWrites\(setListDetail\(fresh/)
   for (const source of ['wy', 'tx', 'kg']) {
-    let calls = 0
-    let replica, ui
-    const f = detailFixture(async () => detailResult([++calls]), ({ source, listId }) => {
-      replica = f.getListDetailAll(source, listId)
-      ui = f.getListDetail(source + '__' + listId, source, 1)
-    })
-    await f.getListDetail('12', source, 1)
-    f.notifyPlaylistDetailChanged({ source, listId: '12' })
-    const manual = f.getListDetail('12', source, 1, true)
-    assert.equal((await manual).list[0].id, 2)
-    assert.equal((await replica)[0].id, 2)
-    assert.equal((await ui).list[0].id, 2)
-    assert.equal(calls, 2)
+    let count = 1
+    const f = detailFixture(async () => detailResult(count ? ['old'] : [], 1, count))
+    assert.equal((await f.getListDetail('12', source, 1)).list.length, 1)
+    count = 0
+    const result = await f.getListDetail('12', source, 1, true)
+    assert.equal(result.list.length, 0)
+    assert.equal(result.total, 0)
   }
+})
+
+test('a confirmed local write does not trigger any detail GET; a later explicit read requests fresh data', async () => {
+  let reads = 0
+  const f = detailFixture(async () => detailResult([++reads]))
+  const patch = trackChangesFixture(() => {}, f.markPlaylistDetailStale)
+  assert.equal((await f.getListDetail('12', 'tx', 1)).list[0].id, 1)
+  patch.publishPlaylistTrackChanges({ source: 'tx', listId: '12', added: [playlistSong('2')] })
+  await tick()
+  assert.equal(reads, 1)
+  assert.equal((await f.getListDetail('12', 'tx', 1, true)).list[0].id, 2)
+})
+
+test('a stale paged playlist rebuilds its prefix only on pagination demand and does not lose the offset track', async () => {
+  let tracks = Array.from({ length: 140 }, (_, i) => String(i + 1))
+  const requests = []
+  const f = detailFixture(async (_source, _id, page) => {
+    requests.push(page)
+    return detailResult(tracks.slice((page - 1) * 100, page * 100), page, tracks.length, 100)
+  })
+  for (let page = 1; page <= 3; page++) await f.getListDetail('12', 'wy', page)
+  assert.deepEqual(requests, [1])
+  const oldDisplayed = f.getPlaylistDetailGeneration('wy', '12')
+  tracks = tracks.slice(1)
+  f.markPlaylistDetailStale('wy', '12')
+  assert.equal(f.needsPlaylistPageRebuild('wy', '12', 3), false)
+  assert.equal(f.needsPlaylistPageRebuild('wy', '12', 4), true)
+  assert.deepEqual(requests, [1])
+  const prefix = await f.getFreshPlaylistPrefix('wy', '12', 4)
+  assert.deepEqual(requests, [1, 1, 2])
+  assert.equal(prefix.list.map((track) => track.id).join(','), tracks.slice(0, 120).join(','))
+  assert.equal(prefix.total, 139)
+  assert.equal(f.needsPlaylistPageRebuild('wy', '12', 4, oldDisplayed), true)
+  assert.equal(f.needsPlaylistPageRebuild('wy', '12', 4, f.getPlaylistDetailGeneration('wy', '12')), false)
+  const result = await f.getFreshPlaylistPrefix('wy', '12', 4)
+  assert.equal(result.list.length, 120)
+  assert.deepEqual(requests, [1, 1, 2])
+})
+
+test('an in-flight imported playlist refresh cannot overwrite a confirmed local edit', async () => {
+  const oldRead = pause()
+  const called = pause()
+  const writes = []
+  const f = detailFixture(async () => {
+    called.resolve()
+    return oldRead.promise
+  })
+  const sync = load('src/core/syncSourceList.ts', {
+    '@/core/songlist': f,
+    '@/utils/data': {},
+    '@/core/leaderboard': {},
+    './list': { setFetchingListStatus() {}, overwriteListMusics: (_id, list) => writes.push(list) },
+    '@/utils/log': { log: { error() {} } },
+    '@/utils/debugLog': { logListHead() {} },
+  }).default
+  const request = sync({ id: 'local', name: 'copy', source: 'wy', sourceListId: '12' })
+  await called.promise
+  f.markPlaylistDetailStale('wy', '12')
+  oldRead.resolve(detailResult(['removed']))
+  await assert.rejects(request, /发生修改/)
+  assert.deepEqual(writes, [])
 })
 
 test('force refresh can replace a passive request but coalesces with the same forced refresh', async () => {
@@ -1557,40 +1614,58 @@ test('QQ playlist write rejected by the server after renewal is not replayed', a
 
 const tick = () => new Promise((resolve) => setImmediate(resolve))
 
-test('a newer playlist write is not dropped while the bound local replica is refreshing', async () => {
-  const list = { id: 'local', source: 'tx', sourceListId: '12' }
-  const first = pause()
-  const applied = []
+const trackChangesFixture = (emit = () => {}, markPlaylistDetailStale = () => {}) => load('src/core/playlistTrackChanges.ts', {
+  './songlist': { markPlaylistDetailStale },
+  './syncSourceList': { getSourceListIdentity: (source, id) =>
+    String(id).replace(new RegExp('^' + source + '__'), '') },
+  '@/store/user/state': { kg_subscribed_playlists: [{ id: 'global-kg-id', listid: 12 }] },
+  '@/utils/musicSdk/tx/qqTrackIdentity': qqTrackIdentity,
+}, { global: { app_event: { playlist_updated: emit } } })
+
+const playlistSong = (id, source = 'tx') => ({ id: source + '_' + id, source, meta: { songId: id } })
+
+test('confirmed writes locally patch all matching linked replicas in order without fetching a platform list', async () => {
+  const list = { id: 'local', source: 'tx', sourceListId: 'tx__12' }
+  const other = { id: 'other', source: 'tx', sourceListId: 'tx__13' }
+  const copy = { ...list, id: 'copy' }
+  const pending = pause()
+  const snapshots = new Map([[list.id, [playlistSong('1')]], [other.id, [playlistSong('5')]], [copy.id, []]])
   const events = new Map()
-  let calls = 0
-  const mockSync = async (_list, reuse, canApply) => {
-    assert.equal(reuse, true)
-    const call = ++calls
-    if (call === 1) await first.promise
-    if (canApply()) applied.push(call)
-  }
+  let accountVersion = 1
+  const trackChanges = trackChangesFixture((change) => events.get('playlist_updated')(change))
   const init = load('src/core/init/common.ts', {
     '@/store/player/state': { musicInfo: { pic: '' } },
     '@/components/common/ImageBackground': {},
     '@/core/common': {},
     '@/utils/nativeModules/utils': {},
     '@/core/platformPlaylists': { initPlatformUserData() {} },
-    '@/store/list/state': { userList: [list] },
-    '@/core/syncSourceList': { __esModule: true, default: mockSync, getSourceListIdentity: (_source, id) => id },
-    '@/core/songlist': { isSamePlaylistDetail: (_source, a, b) => a === b },
-    '@/core/platformPlaylistSession': { capturePlaylistAccount: source => ({ source }), isCurrentPlaylistAccount: () => true },
+    '@/store/list/state': { userList: [list, other, copy] },
+    '@/core/list': {
+      async getListMusics(id) { await pending.promise; return snapshots.get(id) },
+      async overwriteListMusics(id, next) { snapshots.set(id, next) },
+    },
+    '@/core/playlistTrackChanges': trackChanges,
+    '@/core/platformPlaylistSession': {
+      capturePlaylistAccount: source => ({ source, accountVersion }),
+      isCurrentPlaylistAccount: account => account.accountVersion === accountVersion,
+    },
     '@/utils/log': { log: { error() {} } },
     '@/utils/nativeModules/musicRecognition': {},
   }, { global: { state_event: { on() {} }, app_event: { on: (key, cb) => events.set(key, cb) } } }).default
   await init({})
-  const write = events.get('playlist_updated')
-  write({ source: 'tx', listId: '12' })
-  write({ source: 'tx', listId: '12' })
-  write({ source: 'tx', listId: '12' })
-  first.resolve()
+  const write = trackChanges.publishPlaylistTrackChanges
+  const encode = id => snapshots.get(id).map(song => song.id).join(',')
+  write({ source: 'tx', listId: '12', added: [playlistSong('2')] })
+  write({ source: 'tx', listId: '12', removed: [playlistSong('1')] })
+  pending.resolve()
   await tick()
-  assert.equal(calls, 2)
-  assert.deepEqual(applied, [2])
+  assert.equal(encode('local'), 'tx_2')
+  assert.equal(encode('copy'), 'tx_2')
+  assert.equal(encode('other'), 'tx_5')
+  write({ source: 'tx', listId: '12', added: [playlistSong('3')] })
+  accountVersion++
+  await tick()
+  assert.equal(encode('local'), 'tx_2')
 })
 
 
@@ -1659,26 +1734,30 @@ test('Mine and add-song demand load only the current platform; same-account rene
     '@/utils/log': { log: { warn() {} } },
   })
   slot = 'mine'
-  useLoad('tx', { active: false, includeExtras: true })
+  useLoad('tx', { active: false, refreshDirectory: true })
   await tick()
   assert.deepEqual(calls, [])
-  useLoad('tx', { includeExtras: true })
+  useLoad('tx', { refreshDirectory: true })
   await tick()
   assert.deepEqual(calls, ['tx-owned', 'tx-collected'])
   assert.equal(local.state.tx_subscribed_playlists.length, 2)
   await q.run('hourly')
   for (const config of local.config) config(['common.tx_cookie'])
-  useLoad('tx', { includeExtras: true })
+  useLoad('tx', { refreshDirectory: true })
   await tick()
   assert.equal(calls.length, 2)
+  useLoad('tx', { active: false, refreshDirectory: true })
+  useLoad('tx', { active: true, refreshDirectory: true })
+  await tick()
+  assert.deepEqual(calls, ['tx-owned', 'tx-collected', 'tx-owned', 'tx-collected'])
   useLoad('kg')
   await tick()
-  assert.deepEqual(calls, ['tx-owned', 'tx-collected', 'kg'])
+  assert.deepEqual(calls, ['tx-owned', 'tx-collected', 'tx-owned', 'tx-collected', 'kg'])
   assert.equal(local.state.kg_subscribed_playlists.length, 2)
   slot = 'add'
   useLoad('wy')
   await tick()
-  assert.deepEqual(calls, ['tx-owned', 'tx-collected', 'kg', 'wy'])
+  assert.deepEqual(calls, ['tx-owned', 'tx-collected', 'tx-owned', 'tx-collected', 'kg', 'wy'])
   assert.equal(local.state.wy_subscribed_playlists.length, 2)
 })
 
@@ -1890,8 +1969,8 @@ test('foreground cold boot keeps the original QQ preload scope without blocking 
       '@/utils/nativeModules/utils': {},
       '@/core/platformPlaylists': local,
       '@/store/list/state': {},
-      '@/core/syncSourceList': {},
-      '@/core/songlist': {},
+      '@/core/list': {},
+      '@/core/playlistTrackChanges': {},
       '@/core/platformPlaylistSession': {},
       '@/utils/log': {},
       '@/utils/nativeModules/musicRecognition': {},
@@ -2141,6 +2220,7 @@ const likeActionHarness = async (kg, tx) => {
     'src/components/OnlineList/listAction.ts',
     {
       '@/core/platformPlaylists': local,
+      '@/core/playlistTrackChanges': { publishPlaylistTrackChanges() {} },
       '@/config/constant': {},
       '@/core/list': {},
       '@/core/player/player': {},
@@ -2552,8 +2632,8 @@ test('a partial QQ/KG likes write preserves confirmed changes and runs no auto l
   const modal = readFileSync(new URL('../../src/components/MusicMultiAddModal/MusicMultiAddModal.tsx', import.meta.url), 'utf8')
   assert.doesNotMatch(modal, /refreshPlatformFavoriteSongs/)
   assert.doesNotMatch(modal, /notifyPlaylistDetailChanged/)
-  assert.match(modal, /updatePlaylistDetailAfterWrite\(\{ source: 'tx', listId: toListId \}, likes\)/)
-  assert.match(modal, /updatePlaylistDetailAfterWrite\(\{ source: 'kg', listId: toListId \}, likes\)/)
+  assert.match(modal, /publishPlaylistTrackChanges\(\{ source: 'tx', listId: toListId, added \}\)/)
+  assert.match(modal, /if \(confirmed\) publishPlaylistTrackChanges\(\{ source: 'kg'/)
 })
 
 test('KG batch API distinguishes all, partial, explicit zero, and unknown confirmations', async () => {
@@ -2563,6 +2643,7 @@ test('KG batch API distinguishes all, partial, explicit zero, and unknown confir
     'react-native-quick-md5': { stringMd5: () => 'fake-hash' },
     '@craftzdog/react-native-buffer': { Buffer },
     './crypto': {},
+    './shared': { generateDeviceId: () => 'test-device', generateMid: () => 'test-mid' },
     '@/utils/common': {},
     '@/utils/hooks/useCookieGuard': {},
     '@/utils/accountInfo': {},
@@ -2820,27 +2901,107 @@ test('first QQ likes delta survives failed load retry but cannot leak after A→
   assert.deepEqual(Array.from(local.state.tx_liked_song_ids), ['69'])
 })
 
-test('known favorites writes clear exact detail cache without event or read, even for KG numeric write alias', async () => {
+test('track metadata refresh is limited to explicit confirmed removal of the canonical first track', () => {
+  const { isFirstPlaylistTrackRemoved } = trackChangesFixture()
+  const first = playlistSong('1')
+  const second = playlistSong('2')
+  const last = playlistSong('3')
+  const base = { source: 'tx', listId: '12' }
+  assert.equal(isFirstPlaylistTrackRemoved(first, { ...base, removed: [first] }), false)
+  assert.equal(isFirstPlaylistTrackRemoved(first, { ...base, refreshMetadataIfFirstRemoved: true, removed: [second] }), false)
+  assert.equal(isFirstPlaylistTrackRemoved(first, { ...base, refreshMetadataIfFirstRemoved: true, removed: [last, first] }), true)
+  assert.equal(isFirstPlaylistTrackRemoved(last, { ...base, refreshMetadataIfFirstRemoved: true, removed: [last] }), true)
+})
+
+test('QQ first-track metadata uses only the owned directory and returns server cover including the empty-list count', async () => {
   const calls = []
-  const events = []
-  const f = detailFixture(async (source, id, page) => {
-    calls.push([source, id, page])
-    return detailResult(['track'])
-  }, (data) => events.push(data))
-  for (const [source, viewId, writeId] of [
-    ['wy', 'wy__12', '12'], ['tx', 'tx__12', '12'], ['kg', 'kg__global-kg-id', '12'],
-  ]) {
-    await f.getListDetail(viewId, source, 1)
-    const before = calls.length
-    f.updatePlaylistDetailAfterWrite({ source, listId: writeId }, true)
-    await tick()
-    assert.equal(calls.length, before)
-    assert.deepEqual(events, [])
-    await f.getListDetail(viewId, source, 1)
-    assert.equal(calls.length, before + 1)
+  const q = harness()
+  const local = playlistStore(q, {
+    getUserPlaylists: async () => {
+      calls.push('directory')
+      return [{ id: '12', tid: 12, cover: 'custom-cover', songCount: 0 }]
+    },
+    getFavPlaylists: async () => { calls.push('collected'); return { list: [], total: 0 } },
+    getFavSongs: async () => { calls.push('tracks'); return { list: [] } },
+  })
+  const account = local.capturePlaylistAccount('tx')
+  const metadata = await local.refreshPlaylistDirectoryMetadata(account, 'tx__12')
+  assert.equal(metadata.cover, 'custom-cover')
+  assert.equal(metadata.total, 0)
+  assert.deepEqual(calls, ['directory'])
+  q.replace(payload('23456'))
+  assert.equal(await local.refreshPlaylistDirectoryMetadata(account, 'tx__12'), undefined)
+  assert.deepEqual(calls, ['directory'])
+})
+
+test('a later ordinary write does not lose the pending first-track directory refresh', async () => {
+  const q = harness()
+  const first = pause()
+  const called = pause()
+  let reads = 0
+  const local = playlistStore(q, {
+    getUserPlaylists: async () => {
+      if (++reads === 1) { called.resolve(); return first.promise }
+      return [{ id: '12', tid: 12, cover: 'next-cover', songCount: 1 }]
+    },
+  })
+  const account = local.capturePlaylistAccount('tx')
+  const metadata = local.refreshPlaylistDirectoryMetadata(account, '12')
+  await called.promise
+  assert.equal(local.commitPlatformTracksWrite(account, false), true)
+  assert.equal(reads, 1)
+  first.resolve([{ id: '12', tid: 12, cover: 'stale-cover', songCount: 2 }])
+  const result = await metadata
+  assert.equal(reads, 2)
+  assert.equal(result.cover, 'next-cover')
+  assert.equal(result.total, 1)
+})
+
+test('cancelled first-track metadata intent does not restart the directory after invalidation', async () => {
+  const q = harness()
+  const first = pause()
+  const called = pause()
+  let reads = 0
+  let visible = true
+  const local = playlistStore(q, {
+    getUserPlaylists: async () => { reads++; called.resolve(); return first.promise },
+  })
+  const account = local.capturePlaylistAccount('tx')
+  const metadata = local.refreshPlaylistDirectoryMetadata(account, '12', () => visible)
+  await called.promise
+  local.commitPlatformTracksWrite(account, false)
+  visible = false
+  first.resolve([])
+  assert.equal(await metadata, undefined)
+  assert.equal(reads, 1)
+})
+
+test('accepted directory cover and zero total remain in the matching warm playlist cache', () => {
+  const originalRows = []
+  const saved = {
+    source: 'tx', id: '12', list: originalRows, info: { img: 'old', name: 'Playlist' },
+    total: 5, page: 1, limit: 30, maxPage: 1,
   }
-  f.updatePlaylistDetailAfterWrite({ source: 'wy', listId: 'ordinary' }, false)
-  assert.deepEqual(events, [{ source: 'wy', listId: 'ordinary' }])
+  const f = detailFixture(() => { throw new Error('unexpected track request') }, { listDetailInfo: saved })
+  f.applyCachedPlaylistMetadata('tx', 'tx__12', { cover: 'custom-cover', total: 0 })
+  f.applyCachedPlaylistMetadata('tx', '13', { cover: 'other', total: 9 })
+  assert.equal(saved.info.img, 'custom-cover')
+  assert.equal(saved.info.name, 'Playlist')
+  assert.equal(saved.total, 0)
+  assert.equal(saved.list, originalRows)
+})
+
+test('local playlist journal prevents a late read from resurrecting removals or discarding additions', async () => {
+  const { applyPlaylistTrackChanges, recordPlaylistTrackChanges, isSameWrittenPlaylist } = trackChangesFixture()
+  const { promise, resolve } = pause()
+  const original = [playlistSong('1'), playlistSong('2')]
+  const journal = recordPlaylistTrackChanges({ source: 'tx', listId: '12', removed: [original[0]], added: [playlistSong('3')] })
+  const rendered = promise.then((list) => applyPlaylistTrackChanges(list, 'tx', journal))
+  recordPlaylistTrackChanges({ source: 'tx', listId: '12', removed: [playlistSong('3')], added: [playlistSong('4')] }, journal)
+  resolve([...original, playlistSong('3')])
+  assert.equal((await rendered).map((track) => track.id).join(','), 'tx_2,tx_4')
+  assert.equal(isSameWrittenPlaylist('kg', 'kg__global-kg-id', '12'), true)
+  assert.equal(isSameWrittenPlaylist('kg', 'kg__global-kg-id', '13'), false)
 })
 
 test('an ordinary WY playlist with the favorite title cannot send confirmed writes to the favorites journal', async () => {
