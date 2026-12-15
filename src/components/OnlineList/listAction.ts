@@ -395,6 +395,9 @@ export const handleShowArtistDetail = async (
 }
 
 const pendingHearts = new Set<string>()
+// QQ can reject an immediate delete after adding the same song; a burst must not reopen the gate.
+const QQ_LIKE_QUIET_MS = 2000
+const qqLikeSettling = new Map<string, number>()
 const withPendingHeart = async (
   account: PlaylistAccount,
   musicInfo: LX.Music.MusicInfoOnline,
@@ -473,12 +476,25 @@ export const handleTxLikeMusic = async (musicInfo: LX.Music.MusicInfoOnline, lis
       if (!isCurrentPlaylistAccount(account)) return
       if (!likeKey) throw new Error('无法确认这首歌的 QQ 音乐 ID')
       const like = !unlike && !userState.tx_liked_song_ids.has(likeKey)
+      const key = JSON.stringify([account.version, likeKey])
+      if (!like) {
+        const now = Date.now()
+        if ((qqLikeSettling.get(key) ?? 0) > now) {
+          qqLikeSettling.set(key, now + QQ_LIKE_QUIET_MS)
+          return
+        }
+      }
       await txApi.likeSong(likeKey, like)
       if (
         commitPlatformLikeWrite(account, [likeKey], like, () => {
           rememberQQTrackId(track.songMid, likeKey)
         })
       ) {
+        if (like) {
+          const now = Date.now()
+          for (const [song, until] of qqLikeSettling) if (until <= now) qqLikeSettling.delete(song)
+          qqLikeSettling.set(key, now + QQ_LIKE_QUIET_MS)
+        }
         const favorites = userState.tx_subscribed_playlists.find((p) => !p.isCollected && Number(p.dirid) === 201)
         if (favorites) publishPlaylistTrackChanges({
           source: 'tx', listId: favorites.id, ...(like ? { added: [musicInfo] } : { removed: [musicInfo] }),

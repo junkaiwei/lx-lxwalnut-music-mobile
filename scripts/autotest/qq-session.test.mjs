@@ -2193,7 +2193,7 @@ test('NetEase reads still retry and the credential cannot change their target ac
   assert.deepEqual(received, ['MUSIC_U=account-a', 'MUSIC_U=account-a'])
 })
 
-const likeActionHarness = async (kg, tx) => {
+const likeActionHarness = async (kg, tx, now = Date.now) => {
   const settings = {
     'common.wy_cookie': 'MUSIC_U=account-a',
     ...(tx && { 'common.tx_cookie': payload() }),
@@ -2255,7 +2255,7 @@ const likeActionHarness = async (kg, tx) => {
       '@/utils/tools': { toast: message => toasts.push(message) },
       '@/utils/log': { log },
     },
-    { global: { i18n: { t: (key) => key }, lx: { isEnableLog: false } } }
+    { Date: { now }, global: { i18n: { t: (key) => key }, lx: { isEnableLog: false } } }
   )
   return {
     ...local,
@@ -2768,6 +2768,60 @@ test('QQ favorites use the active directory for direct unlike, ordinary contexts
     assert.deepEqual(writes, [['42', false]])
     assert.equal(f.state.tx_liked_song_ids.has('42'), false)
   }
+})
+
+test('QQ ignores reversal throughout a 50-tap burst after a confirmed add, without queuing or rereading likes', async () => {
+  let now = NOW
+  let reads = 0
+  const writes = []
+  const adding = pause()
+  let confirmedAt
+  const f = await likeActionHarness(undefined, {
+    getFavSongs: async () => {
+      reads++
+      return { list: [], hasMore: false }
+    },
+    likeSong: async (id, like) => {
+      writes.push([id, like])
+      if (id === '42') {
+        if (like) {
+          await adding.promise
+          confirmedAt = now
+        } else if (now - confirmedAt < 500) {
+          throw new Error('删除歌曲失败，错误码: 2001')
+        }
+      }
+      return true
+    },
+  }, () => now)
+  const music = id => ({ source: 'tx', id: 'tx_' + id, meta: { songId: id } })
+  const heart = (id = '42') => f.actions.handleTxLikeMusic(music(id), 'tx__100')
+
+  const first = heart()
+  await tick()
+  await heart()
+  assert.deepEqual(writes, [['42', true]])
+  now += 100
+  adding.resolve()
+  await first
+  assert.equal(f.state.tx_liked_song_ids.has('42'), true)
+  const addedAt = now
+
+  for (let ms = 100; ms < 10_000; ms += 200) {
+    now = addedAt + ms
+    await heart()
+    assert.equal(f.state.tx_liked_song_ids.has('42'), true)
+  }
+  await heart('43')
+  assert.deepEqual(writes, [['42', true], ['43', true]])
+  assert.equal(reads, 1)
+  assert.deepEqual(f.toasts, ['like_success', 'like_success'])
+
+  now = addedAt + 9900 + 2000
+  await heart()
+  assert.deepEqual(writes, [['42', true], ['43', true], ['42', false]])
+  assert.equal(f.state.tx_liked_song_ids.has('42'), false)
+  assert.equal(reads, 1)
 })
 
 test('a normal NetEase playlist with a favorites-looking name still waits and toggles the heart', async () => {
