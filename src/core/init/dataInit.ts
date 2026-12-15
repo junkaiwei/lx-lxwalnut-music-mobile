@@ -20,6 +20,7 @@ import {
 import { getDownloadTasks } from '@/utils/data/download.ts'
 import {
   preloadHomeFeeds,
+  startHomeFeedPreload,
   visibleFeedSources,
   type FeedSource,
 } from '@/screens/Home/Vertical/homeFeed'
@@ -185,6 +186,7 @@ export default async (appSetting: LX.AppSetting) => {
   }
 
   await homeFeedPreload
+  if (initialFeedSource) startHomeFeedPreload(initialFeedSource)
   bootLog('Home feed snapshots preloaded.')
 
   setNavActiveId((await getViewPrevState()).id)

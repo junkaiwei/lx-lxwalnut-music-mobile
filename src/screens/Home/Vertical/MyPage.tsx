@@ -1,6 +1,7 @@
-import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import {
   Animated as RNAnimated,
+  AppState,
   FlatList,
   Modal,
   RefreshControl,
@@ -41,10 +42,16 @@ import { setNavActiveId, updateSetting } from '@/core/common'
 import { persistAvatar } from '@/core/localAvatar'
 import { getActiveNavId, isOnlinePlaylistNav, registerListOpener } from '@/core/listLocator'
 import { logLocateInfo } from '@/core/listLocateLog'
-import settingState from '@/store/setting/state'
 import wyApi from '@/utils/musicSdk/wy'
 import txApi from '@/utils/musicSdk/tx'
-import kgApi from '@/utils/musicSdk/kg'
+import {
+  getDailyRecommendation,
+  getQQDailyCandidatesSnapshot,
+  getRecommendationSessionKey,
+  getRecommendationDayKey,
+  preloadDailyRecommendation,
+  subscribeQQDailyCandidates,
+} from '@/core/dailyRecommendation'
 import { recPlaylistNames, recSongsCache, saveSongsAsPlaylist } from '@/core/recPlaylist'
 import { useLikedCount } from '@/store/user/hook'
 
@@ -61,6 +68,7 @@ import { Icon } from '@/components/common/Icon'
 import { SvgIcon } from '@/components/common/SvgIcon'
 import StatusBar from '@/components/common/StatusBar'
 import SonglistDetail from '@/screens/SonglistDetail'
+import type { PlaylistLoader } from '@/screens/SonglistDetail/MusicList'
 import {
   usePlaylistManage,
   useMineListRows,
@@ -102,7 +110,11 @@ const LOCAL_SUBTITLE = 'Ciallo'
  * (`<source>__<id>`). The overlay that shows them is owned by this page, so this
  * map is the only way the locate opener can rebuild one after it was closed.
  */
-const openedOnlineLists = new Map<string, OnlinePlaylistInfo>()
+type OpenableOnlinePlaylist = OnlinePlaylistInfo & {
+  loader?: PlaylistLoader
+  isCurrent?: () => boolean
+}
+const openedOnlineLists = new Map<string, OpenableOnlinePlaylist>()
 
 const onlineListKeyOf = (info: { id: string; source?: string }) => `${info.source}__${info.id}`
 
@@ -160,6 +172,8 @@ export default memo(
     const [auditionCount, setAuditionCount] = useState(() => auditionCountCache ?? 0)
 
     const source = useSettingValue('common.myPageSource') as MyPageSource
+    const sourceRef = useRef(source)
+    sourceRef.current = source
     const localUserName = useSettingValue('my_page.localUserName')
     const localUserAvatar = useSettingValue('my_page.localUserAvatar')
     const avatarPickerRef = useRef<FileSelectType>(null)
@@ -211,6 +225,31 @@ export default memo(
     const wyCookie = useSettingValue('common.wy_cookie')
     const txCookie = useSettingValue('common.tx_cookie')
     const kgCookie = useSettingValue('common.kg_cookie')
+    const [day, setDay] = useState(getRecommendationDayKey)
+    const qqAccountKey = getRecommendationSessionKey('tx')
+    const qqDaily = useSyncExternalStore(subscribeQQDailyCandidates, getQQDailyCandidatesSnapshot)
+    const qqDailyVisible = !!qqDaily?.playlistIds.length
+
+    useEffect(() => {
+      if (source !== 'tx') return
+      const updateDay = () => setDay(getRecommendationDayKey())
+      updateDay()
+      const nextDay = new Date()
+      nextDay.setHours(24, 0, 0, 0)
+      const timer = setTimeout(updateDay, nextDay.getTime() - Date.now())
+      const listener = AppState.addEventListener('change', (state) => {
+        if (state === 'active') updateDay()
+      })
+      return () => {
+        clearTimeout(timer)
+        listener.remove()
+      }
+    }, [source, day])
+
+    useEffect(() => {
+      if (source !== 'tx' || !qqAccountKey) return
+      void preloadDailyRecommendation('tx').catch(() => {})
+    }, [source, qqAccountKey, day])
     const wyAccount = usePlatformAccount('wy', wyCookie)
     const txAccount = usePlatformAccount('tx', txCookie)
     const kgAccount = usePlatformAccount('kg', kgCookie)
@@ -359,15 +398,20 @@ export default memo(
       onOpenPlaylist(LIST_IDS.DEFAULT)
     }
 
-    const [onlineDetail, setOnlineDetail] = useState<OnlinePlaylistInfo | null>(null)
+    const [onlineDetail, setOnlineDetail] = useState<OpenableOnlinePlaylist | null>(null)
 
-    const openOnlinePlaylist = useCallback((info: OnlinePlaylistInfo) => {
+    const openOnlinePlaylist = useCallback((info: OpenableOnlinePlaylist) => {
+      if (info.isCurrent?.() === false) return
       openedOnlineLists.set(onlineListKeyOf(info), info)
       setOnlineDetail(info)
     }, [])
     const closeOnlineDetail = () => {
       setOnlineDetail(null)
     }
+    const currentOnlineDetail = onlineDetail?.isCurrent?.() === false ? null : onlineDetail
+    useEffect(() => {
+      if (onlineDetail && !currentOnlineDetail) setOnlineDetail(null)
+    }, [onlineDetail, currentOnlineDetail])
 
     useEffect(() => {
       const rows = [platformData.favorites, ...platformData.created, ...platformData.collected]
@@ -384,6 +428,10 @@ export default memo(
     useEffect(() => {
       const open = (listId: string) => {
         const info = openedOnlineLists.get(listId)
+        if (info?.isCurrent?.() === false) {
+          openedOnlineLists.delete(listId)
+          return false
+        }
         const isRecList = recSongsCache.has(listId) || recPlaylistNames.has(listId)
         if (!info && !isRecList) return false
         if (!isOnlinePlaylistNav(getActiveNavId())) setNavActiveId('nav_my_playlist')
@@ -420,6 +468,7 @@ export default memo(
       console.log(`[ACCOUNT] refresh_trigger platform=${source} (pull-to-refresh)`)
       void Promise.all([
         source === 'local' ? Promise.resolve() : checkPlatformAccount(source),
+        source === 'local' ? Promise.resolve() : preloadDailyRecommendation(source, { force: true }),
         getListMusics(LIST_IDS.LOVE).then((musics) => {
           const count = musics.length
           if (loveCountCache !== count) {
@@ -626,28 +675,46 @@ export default memo(
           let songs: any[] = []
           if (kind === 'cloud') {
             songs = await wyApi.extended.getCloudMusicList()
-          } else if (source === 'wy') {
-            const result = await wyApi.dailyRec.getList(settingState.setting['common.wy_cookie'])
-            songs = result?.list ?? []
-          } else if (source === 'tx' && kind === 'daily') {
-            const playlistId = await txApi.dailyRec.findDailyPlaylistCardId()
-            if (!playlistId) {
-              toast(t('no_content_available'))
+          } else {
+            const account = getRecommendationSessionKey(source)
+            const day = getRecommendationDayKey()
+            const isSameDailySession = () =>
+              account === getRecommendationSessionKey(source) && day === getRecommendationDayKey()
+            const result = await getDailyRecommendation(source)
+            if (sourceRef.current !== source || !isSameDailySession()) return
+            if (source === 'tx' && result.id && result.detail) {
+              const id = result.id
+              const isCurrent = () =>
+                isSameDailySession() && !!getQQDailyCandidatesSnapshot()?.playlistIds.includes(id)
+              const loadDetail = async () => {
+                if (isCurrent()) {
+                  const daily = await getDailyRecommendation('tx')
+                  if (isCurrent() && daily.id === id && daily.detail) return daily.detail
+                }
+                throw new Error(t('no_content_available'))
+              }
+              const loader: PlaylistLoader = {
+                getPage: async (page) => {
+                  const detail = await loadDetail()
+                  const start = (page - 1) * detail.limit
+                  return { ...detail, page, list: detail.list.slice(start, start + detail.limit) }
+                },
+                getAll: async () => (await loadDetail()).list,
+              }
+              openOnlinePlaylist({
+                id,
+                source,
+                name,
+                author: result.detail.info.author ?? '',
+                img: result.detail.info.img ?? '',
+                play_count: result.detail.info.play_count ?? '',
+                desc: result.detail.info.desc ?? '',
+                loader,
+                isCurrent,
+              })
               return
             }
-            openOnlinePlaylist({
-              id: String(playlistId),
-              source: 'tx',
-              name,
-              author: '',
-              img: '',
-              play_count: '',
-              desc: '',
-            })
-            return
-          } else {
-            const result = await kgApi.dailyRec.getRecommendSongs()
-            songs = Array.isArray(result) ? result : (result?.list ?? [])
+            songs = result.songs
           }
           if (kind === 'guess') {
             if (!songs.length) {
@@ -891,11 +958,13 @@ export default memo(
                     `onlineCardWidth`.
                   */
                   <View style={styles.cardsRow}>
-                    {renderQuickCard({
-                      title: t('my_page_card_daily'),
-                      subtitle: dailySubtitle,
-                      onPress: () => openOnlineRec('daily'),
-                    })}
+                    {source !== 'tx' || qqDailyVisible
+                      ? renderQuickCard({
+                          title: t('my_page_card_daily'),
+                          subtitle: dailySubtitle,
+                          onPress: () => openOnlineRec('daily'),
+                        })
+                      : null}
                     {renderQuickCard({
                       title: t('list_name_love'),
                       subtitle: t('my_page_count_songs', { num: favCardSongs }),
@@ -1198,11 +1267,12 @@ export default memo(
           </TouchableOpacity>
         </Modal>
 
-        {onlineDetail && (
+        {currentOnlineDetail && (
           <SlideInFromRight onClosed={closeOnlineDetail}>
             {(close) => (
               <SonglistDetail
-                info={onlineDetail}
+                info={currentOnlineDetail}
+                loader={currentOnlineDetail.loader}
                 onBack={close}
                 initialScrollToInfo={null}
                 showSubscribe
