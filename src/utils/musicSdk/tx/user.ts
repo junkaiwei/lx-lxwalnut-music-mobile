@@ -88,6 +88,14 @@ const positiveWireId = (value: unknown) => {
   return Number.isSafeInteger(id) && id > 0 ? id : undefined
 }
 
+export type QQHeartTrace = (
+  event: 'tap' | 'lock_blocked' | 'lock_acquired' | 'decision' | 'provider_dispatch' |
+    'provider_response' | 'provider_error' | 'write_result' | 'action_error' | 'unlock',
+  fields?: Record<string, 'like' | 'unlike' | 'confirmed' | 'rejected' | 'uncertain' | number | boolean | undefined>
+) => void
+const diagnosticCode = (code: unknown) =>
+  typeof code === 'number' && Number.isSafeInteger(code) ? code : undefined
+
 type PlaylistWriteMethod = 'AddSonglist' | 'DelSonglist'
 type PlaylistTarget = { dirId: number; tid: number }
 type WriteTrack = { mid: string; songId: number; fix?: TxSearchFixInfo }
@@ -445,7 +453,8 @@ export default {
     target: PlaylistTarget,
     snapshot: ReturnType<typeof captureQQSession>,
     songMids: string[],
-    songMeta?: Record<string, { name: string; singer: string }>
+    songMeta?: Record<string, { name: string; singer: string }>,
+    trace?: QQHeartTrace
   ) {
     const { tracks, failedMids } = await this.resolvePlaylistWriteTracks(
       method,
@@ -480,7 +489,7 @@ export default {
     let failure: Error | undefined
     let failureDetails = ''
     try {
-      const body = await this.sendSignedRequest(payload, snapshot)
+      const body = await this.sendSignedRequest(payload, snapshot, trace)
       const reply = body?.req_0
       const data = reply?.data
       const retCode = data?.retCode
@@ -499,7 +508,14 @@ export default {
       ) {
         failure = new Error(`${label}结果未确认；未自动重试`)
       }
+      trace?.('write_result', {
+        outcome: errorIndex !== -1 ? 'rejected' : failure ? 'uncertain' : 'confirmed',
+        hasRetCode: retCode != null,
+        hasDirId: data?.result?.dirId != null,
+        dirIdMismatch: data?.result?.dirId != null && positiveWireId(data.result.dirId) !== target.dirId,
+      })
     } catch (error) {
+      trace?.('provider_error')
       failure = error instanceof QQAuthenticationError
         ? error
         : new Error(`${label}结果未确认；未自动重试`)
@@ -551,7 +567,7 @@ export default {
   /**
    * Send signed request
    */
-  async sendSignedRequest(payload: any, snapshot = captureQQSession()): Promise<any> {
+  async sendSignedRequest(payload: any, snapshot = captureQQSession(), trace?: QQHeartTrace): Promise<any> {
     const module = payload?.req_0?.module || ''
     const method = payload?.req_0?.method || ''
     const readOnly = [
@@ -568,7 +584,8 @@ export default {
         const signedPayload = { ...payload, comm: buildAuthComm(cookie, payload?.comm || {}, requestedSession.loginSource) }
         const sign = await zzcSign(JSON.stringify(signedPayload))
         if (!isCurrentQQSession(requestedSession)) throw new QQAuthenticationError()
-        return receiveQQJson(
+        trace?.('provider_dispatch', { operation: method === 'AddSonglist' ? 'like' : 'unlike' })
+        const request = receiveQQJson(
           httpFetch(`${TX_MUSIC_U_FCG}?sign=${sign}`, {
             method: 'POST',
             headers: {
@@ -579,6 +596,16 @@ export default {
             body: signedPayload,
           }).promise
         )
+        if (!trace) return request
+        return request.then(response => {
+          trace('provider_response', {
+            status: diagnosticCode(response.statusCode),
+            outer: diagnosticCode(response.body?.code),
+            inner: diagnosticCode(response.body?.req_0?.code),
+            retCode: diagnosticCode(response.body?.req_0?.data?.retCode),
+          })
+          return response
+        })
       },
       (response) => response.statusCode === 200 && hasQQAuthenticationRejection(response.body)
     )
@@ -1004,7 +1031,7 @@ export default {
    * @param songMid Song mid
    * @param like true=like, false=unlike
    */
-  async likeSong(songMid: string, like: boolean): Promise<boolean> {
+  async likeSong(songMid: string, like: boolean, trace?: QQHeartTrace): Promise<boolean> {
     const snapshot = captureQQSession()
     if (!snapshot.cookie) throw new Error('未设置QQ音乐Cookie')
     const target = await this.resolveOwnedPlaylist(
@@ -1012,7 +1039,7 @@ export default {
       (entry) => positiveWireId(entry.dirid) === 201
     )
     if (!target) throw new Error('未找到"我喜欢"歌单')
-    await this.writeResolvedPlaylistTracks(like ? 'AddSonglist' : 'DelSonglist', target, snapshot, [songMid])
+    await this.writeResolvedPlaylistTracks(like ? 'AddSonglist' : 'DelSonglist', target, snapshot, [songMid], undefined, trace)
 
     return true
   },
