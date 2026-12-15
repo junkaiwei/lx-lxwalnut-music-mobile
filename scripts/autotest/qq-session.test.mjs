@@ -2866,3 +2866,17 @@ test('an ordinary WY playlist with the favorite title cannot send confirmed writ
     assert.doesNotMatch(text, /endsWith\('喜欢的音乐'\)|notifyPlaylistDetailChanged/)
   }
 })
+
+test('NetEase first likes read does not restore a removed numeric song ID', async () => {
+  const f = await likeActionHarness()
+  const account = f.capturePlaylistAccount('wy')
+  const initial = f.refreshPlatformFavoriteSongs(account)
+  await tick()
+  assert.equal(f.reads(), 1)
+  assert.equal(f.commitPlatformLikeWrite(account, [42], false), true)
+  f.first.resolve([42, 43])
+  await initial
+  assert.deepEqual(Array.from(f.state.wy_liked_song_ids), ['43'])
+  assert.equal(f.arePlatformLikesReady(account), true)
+  assert.equal(f.reads(), 1)
+})

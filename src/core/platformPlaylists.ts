@@ -329,7 +329,7 @@ export const refreshPlatformFavoriteSongs = (account: PlaylistAccount, ensureIde
       const files = Array.isArray(result) ? undefined : result.fileIds
       let ids = list
       if (initial?.changes.size) {
-        const merged = new Set(list)
+        const merged = new Set(list.map(String))
         for (const [id, liked] of initial.changes) {
           if (liked) merged.add(id)
           else {
