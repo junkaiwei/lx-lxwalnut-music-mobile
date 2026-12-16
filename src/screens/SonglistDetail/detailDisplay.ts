@@ -9,7 +9,7 @@ export const projectPlaylistDetail = (
   name: detail?.name || directory.name,
   desc: detail?.desc ?? directory.desc ?? '',
   playCount: detail?.play_count ?? directory.play_count ?? '',
-  imgUrl: detail?.img || directory.img || '',
+  imgUrl: total === 0 && detail?.img === '' ? '' : detail?.img || directory.img || '',
   userId: detail?.userId ?? directory.userId,
   total: total ?? (Number(directory.total) || 0),
   author: detail?.author || directory.author || '',

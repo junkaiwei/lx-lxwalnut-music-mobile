@@ -369,7 +369,7 @@ const detailFixture = (read, detailState = {}) => {
   let version = 1
   const {
     getListDetail, getListDetailAll, clearListDetailCache, markPlaylistDetailStale,
-    needsPlaylistPageRebuild, getFreshPlaylistPrefix, capturePlaylistDetailRead, getPlaylistDetailGeneration, applyCachedPlaylistMetadata,
+    needsPlaylistPageRebuild, getFreshPlaylistPrefix, capturePlaylistDetailRead, getPlaylistDetailGeneration,
   } = load(
     'src/core/songlist.ts',
     {
@@ -388,7 +388,7 @@ const detailFixture = (read, detailState = {}) => {
     },
     { global: {} }
   )
-  return { getListDetail, getListDetailAll, clearListDetailCache, markPlaylistDetailStale, needsPlaylistPageRebuild, getFreshPlaylistPrefix, capturePlaylistDetailRead, getPlaylistDetailGeneration, applyCachedPlaylistMetadata, switchAccount: () => { version++ } }
+  return { getListDetail, getListDetailAll, clearListDetailCache, markPlaylistDetailStale, needsPlaylistPageRebuild, getFreshPlaylistPrefix, capturePlaylistDetailRead, getPlaylistDetailGeneration, switchAccount: () => { version++ } }
 }
 
 test('forced playlist detail refresh requests the current page even when cached', async () => {
@@ -401,8 +401,6 @@ test('forced playlist detail refresh requests the current page even when cached'
 })
 
 test('a fresh confirmed empty playlist is accepted by every cached platform detail', async () => {
-  const view = readFileSync(new URL('../../src/screens/SonglistDetail/MusicList.tsx', import.meta.url), 'utf8')
-  assert.match(view, /if \(!fresh\.list\.length && fresh\.total !== 0\) return\s+displayedGeneration.current = fetchedGeneration\s+const result = mergeLoadedWrites\(setListDetail\(fresh/)
   for (const source of ['wy', 'tx', 'kg']) {
     let count = 1
     const f = detailFixture(async () => detailResult(count ? ['old'] : [], 1, count))
@@ -414,7 +412,7 @@ test('a fresh confirmed empty playlist is accepted by every cached platform deta
   }
 })
 
-test('a confirmed local write does not trigger any detail GET; a later explicit read requests fresh data', async () => {
+test('publishing a write invalidates detail without pulling it globally', async () => {
   let reads = 0
   const f = detailFixture(async () => detailResult([++reads]))
   const patch = trackChangesFixture(() => {}, f.markPlaylistDetailStale)
@@ -437,7 +435,8 @@ test('a stale paged playlist rebuilds its prefix only on pagination demand and d
   const oldDisplayed = f.getPlaylistDetailGeneration('wy', '12')
   tracks = tracks.slice(1)
   f.markPlaylistDetailStale('wy', '12')
-  assert.equal(f.needsPlaylistPageRebuild('wy', '12', 3), false)
+  assert.equal(f.needsPlaylistPageRebuild('wy', '12', 3), true)
+  await assert.rejects(f.getListDetail('12', 'wy', 3), /发生修改/)
   assert.equal(f.needsPlaylistPageRebuild('wy', '12', 4), true)
   assert.deepEqual(requests, [1])
   const prefix = await f.getFreshPlaylistPrefix('wy', '12', 4)
@@ -2679,8 +2678,8 @@ test('a partial QQ/KG likes write preserves confirmed changes and runs no auto l
   const modal = readFileSync(new URL('../../src/components/MusicMultiAddModal/MusicMultiAddModal.tsx', import.meta.url), 'utf8')
   assert.doesNotMatch(modal, /refreshPlatformFavoriteSongs/)
   assert.doesNotMatch(modal, /notifyPlaylistDetailChanged/)
-  assert.match(modal, /publishPlaylistTrackChanges\(\{ source: 'tx', listId: toListId, added \}\)/)
-  assert.match(modal, /if \(confirmed\) publishPlaylistTrackChanges\(\{ source: 'kg'/)
+  assert.match(modal, /publishPlaylistTrackChanges\(\{ source: 'tx', listId: toListId, likes, added \}\)/)
+  assert.match(modal, /if \(confirmed\) \{\s*publishPlaylistTrackChanges\(\{ source: 'kg'/)
 })
 
 test('KG batch API distinguishes all, partial, explicit zero, and unknown confirmations', async () => {
@@ -3042,110 +3041,28 @@ test('first QQ likes delta survives failed load retry but cannot leak after A→
   assert.deepEqual(Array.from(local.state.tx_liked_song_ids), ['69'])
 })
 
-test('track metadata refresh is limited to explicit confirmed removal of the canonical first track', () => {
-  const { isFirstPlaylistTrackRemoved } = trackChangesFixture()
-  const first = playlistSong('1')
-  const second = playlistSong('2')
-  const last = playlistSong('3')
-  const base = { source: 'tx', listId: '12' }
-  assert.equal(isFirstPlaylistTrackRemoved(first, { ...base, removed: [first] }), false)
-  assert.equal(isFirstPlaylistTrackRemoved(first, { ...base, refreshMetadataIfFirstRemoved: true, removed: [second] }), false)
-  assert.equal(isFirstPlaylistTrackRemoved(first, { ...base, refreshMetadataIfFirstRemoved: true, removed: [last, first] }), true)
-  assert.equal(isFirstPlaylistTrackRemoved(last, { ...base, refreshMetadataIfFirstRemoved: true, removed: [last] }), true)
+test('a count-only change invalidates the page cache without inventing local tracks', async () => {
+  const notices = []
+  const { publishPlaylistTrackChanges, recordPlaylistTrackChanges } = trackChangesFixture(
+    change => notices.push(change), (_source, _id) => { notices.push('invalidated') }
+  )
+  publishPlaylistTrackChanges({ source: 'kg', listId: '12', unconfirmed: true, addedCount: 8 })
+  assert.equal(notices[0], 'invalidated')
+  assert.deepEqual(notices.at(-1), { source: 'kg', listId: '12', unconfirmed: true, addedCount: 8 })
+  assert.equal(recordPlaylistTrackChanges(notices.at(-1)).size, 0)
 })
 
-test('QQ first-track metadata uses only the owned directory and returns server cover including the empty-list count', async () => {
-  const calls = []
-  const q = harness()
-  const local = playlistStore(q, {
-    getUserPlaylists: async () => {
-      calls.push('directory')
-      return [{ id: '12', tid: 12, cover: 'custom-cover', songCount: 0 }]
-    },
-    getFavPlaylists: async () => { calls.push('collected'); return { list: [], total: 0 } },
-    getFavSongs: async () => { calls.push('tracks'); return { list: [] } },
-  })
-  const account = local.capturePlaylistAccount('tx')
-  const metadata = await local.refreshPlaylistDirectoryMetadata(account, 'tx__12')
-  assert.equal(metadata.cover, 'custom-cover')
-  assert.equal(metadata.total, 0)
-  assert.deepEqual(calls, ['directory'])
-  q.replace(payload('23456'))
-  assert.equal(await local.refreshPlaylistDirectoryMetadata(account, 'tx__12'), undefined)
-  assert.deepEqual(calls, ['directory'])
+test('a write invalidates an in-flight first page as well as cached later pages', async () => {
+  const deferred = pause()
+  const f = detailFixture(() => deferred.promise)
+  const request = f.getListDetail('12', 'tx', 1)
+  const stale = assert.rejects(request, /发生修改/)
+  f.markPlaylistDetailStale('tx', '12')
+  deferred.resolve(detailResult(['old']))
+  await stale
 })
 
-test('a later ordinary write does not lose the pending first-track directory refresh', async () => {
-  const q = harness()
-  const first = pause()
-  const called = pause()
-  let reads = 0
-  const local = playlistStore(q, {
-    getUserPlaylists: async () => {
-      if (++reads === 1) { called.resolve(); return first.promise }
-      return [{ id: '12', tid: 12, cover: 'next-cover', songCount: 1 }]
-    },
-  })
-  const account = local.capturePlaylistAccount('tx')
-  const metadata = local.refreshPlaylistDirectoryMetadata(account, '12')
-  await called.promise
-  assert.equal(local.commitPlatformTracksWrite(account, false), true)
-  assert.equal(reads, 1)
-  first.resolve([{ id: '12', tid: 12, cover: 'stale-cover', songCount: 2 }])
-  const result = await metadata
-  assert.equal(reads, 2)
-  assert.equal(result.cover, 'next-cover')
-  assert.equal(result.total, 1)
-})
-
-test('cancelled first-track metadata intent does not restart the directory after invalidation', async () => {
-  const q = harness()
-  const first = pause()
-  const called = pause()
-  let reads = 0
-  let visible = true
-  const local = playlistStore(q, {
-    getUserPlaylists: async () => { reads++; called.resolve(); return first.promise },
-  })
-  const account = local.capturePlaylistAccount('tx')
-  const metadata = local.refreshPlaylistDirectoryMetadata(account, '12', () => visible)
-  await called.promise
-  local.commitPlatformTracksWrite(account, false)
-  visible = false
-  first.resolve([])
-  assert.equal(await metadata, undefined)
-  assert.equal(reads, 1)
-})
-
-test('accepted directory cover and zero total remain in the matching warm playlist cache', () => {
-  const originalRows = []
-  const saved = {
-    source: 'tx', id: '12', list: originalRows, info: { img: 'old', name: 'Playlist' },
-    total: 5, page: 1, limit: 30, maxPage: 1,
-  }
-  const f = detailFixture(() => { throw new Error('unexpected track request') }, { listDetailInfo: saved })
-  f.applyCachedPlaylistMetadata('tx', 'tx__12', { cover: 'custom-cover', total: 0 })
-  f.applyCachedPlaylistMetadata('tx', '13', { cover: 'other', total: 9 })
-  assert.equal(saved.info.img, 'custom-cover')
-  assert.equal(saved.info.name, 'Playlist')
-  assert.equal(saved.total, 0)
-  assert.equal(saved.list, originalRows)
-})
-
-test('local playlist journal prevents a late read from resurrecting removals or discarding additions', async () => {
-  const { applyPlaylistTrackChanges, recordPlaylistTrackChanges, isSameWrittenPlaylist } = trackChangesFixture()
-  const { promise, resolve } = pause()
-  const original = [playlistSong('1'), playlistSong('2')]
-  const journal = recordPlaylistTrackChanges({ source: 'tx', listId: '12', removed: [original[0]], added: [playlistSong('3')] })
-  const rendered = promise.then((list) => applyPlaylistTrackChanges(list, 'tx', journal))
-  recordPlaylistTrackChanges({ source: 'tx', listId: '12', removed: [playlistSong('3')], added: [playlistSong('4')] }, journal)
-  resolve([...original, playlistSong('3')])
-  assert.equal((await rendered).map((track) => track.id).join(','), 'tx_2,tx_4')
-  assert.equal(isSameWrittenPlaylist('kg', 'kg__global-kg-id', '12'), true)
-  assert.equal(isSameWrittenPlaylist('kg', 'kg__global-kg-id', '13'), false)
-})
-
-test('an ordinary WY playlist with the favorite title cannot send confirmed writes to the favorites journal', async () => {
+test('an ordinary WY playlist with the favorite title cannot send confirmed writes to the favorites list', async () => {
   const local = playlistStore(harness(), {}, [], {
     settings: { 'common.wy_cookie': 'MUSIC_U=fake' },
     wy: { getUserPlaylists: async () => [

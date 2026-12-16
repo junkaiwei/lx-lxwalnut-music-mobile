@@ -476,7 +476,6 @@ export default memo(
       console.log(`[ACCOUNT] refresh_trigger platform=${source} (pull-to-refresh)`)
       const task = Promise.all([
         source === 'local' ? Promise.resolve() : checkPlatformAccount(source),
-        source === 'local' ? Promise.resolve() : preloadDailyRecommendation(source, { force: true }),
         source === 'local' ? Promise.resolve() : refreshPlatformLibrary(source),
         getListMusics(LIST_IDS.LOVE).then((musics) => {
           const count = musics.length

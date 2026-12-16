@@ -97,7 +97,7 @@ const flush = async (heart: PendingHeart) => {
     wrote = true
     const favorites = userState.tx_subscribed_playlists.find((p) => !p.isCollected && Number(p.dirid) === 201)
     if (favorites) publishPlaylistTrackChanges({
-      source: 'tx', listId: favorites.id, ...(like ? { added: [music] } : { removed: [music] }),
+      source: 'tx', listId: favorites.id, likes: true, ...(like ? { added: [music] } : { removed: [music] }),
     })
     toast(global.i18n.t(like ? 'like_success' : 'unlike_success'))
     removed = heart.ownFavorites && !like

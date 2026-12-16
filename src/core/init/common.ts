@@ -90,6 +90,7 @@ export default async (setting: LX.AppSetting) => {
     const { source, listId } = changes
     const account = capturePlaylistAccount(source)
     const delta = recordPlaylistTrackChanges(changes)
+    if (!delta.size) return
     for (const target of listState.userList) {
       if (target.source !== source || !isSameWrittenPlaylist(source, target.sourceListId || '', listId))
         continue

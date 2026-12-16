@@ -120,7 +120,7 @@ export default forwardRef<MusicMultiAddModalType, MusicMultiAddModalProps>(({ on
           onAdded?.()
           toast(t('list_edit_action_tip_add_success'))
 
-          publishPlaylistTrackChanges({ source: 'wy', listId: toListId, added: selectedList.filter((song): song is LX.Music.MusicInfo_online_common => song.source === 'wy') })
+          publishPlaylistTrackChanges({ source: 'wy', listId: toListId, likes, added: selectedList.filter((song): song is LX.Music.MusicInfo_online_common => song.source === 'wy') })
         })
         .catch((err) => {
           if (!isCurrentPlaylistAccount(account)) return
@@ -196,7 +196,7 @@ export default forwardRef<MusicMultiAddModalType, MusicMultiAddModalProps>(({ on
             }]
             return confirmed.has(getQQLikedSongKey(song)) ? [song] : []
           })
-          publishPlaylistTrackChanges({ source: 'tx', listId: toListId, added })
+          publishPlaylistTrackChanges({ source: 'tx', listId: toListId, likes, added })
           let fixedCount = 0
           if (fixedSongs.length > 0) {
             try {
@@ -298,7 +298,11 @@ export default forwardRef<MusicMultiAddModalType, MusicMultiAddModalProps>(({ on
                 ? `酷狗只返回 ${addedCount}/${songsInfo.length} 条添加结果，未确认具体曲目，请手动刷新歌单查看`
                 : '酷狗未返回可确认的添加结果，请手动刷新歌单查看'
           )
-          if (confirmed) publishPlaylistTrackChanges({ source: 'kg', listId: toListId, added: selectedList.filter((song) => song.source === 'kg') })
+          if (confirmed) {
+            publishPlaylistTrackChanges({ source: 'kg', listId: toListId, likes, added: selectedList.filter((song) => song.source === 'kg') })
+          } else if (addedCount !== 0) {
+            publishPlaylistTrackChanges({ source: 'kg', listId: toListId, likes, unconfirmed: true, addedCount: addedCount ?? undefined })
+          }
         })
         .catch((err) => {
           if (!isCurrentPlaylistAccount(account)) return

@@ -40,4 +40,5 @@ test('fresh detail replaces an older directory cover/count, including a confirme
   const fresh = projectPlaylistDetail(directory, { name: 'detail', img: 'new-cover', desc: '' }, 0)
   assert.deepEqual([fresh.name, fresh.imgUrl, fresh.total, fresh.desc], ['detail', 'new-cover', 0, ''])
   assert.equal(projectPlaylistDetail(directory, { img: '' }).imgUrl, 'old-cover')
+  assert.equal(projectPlaylistDetail(directory, { img: '' }, 0).imgUrl, '')
 })

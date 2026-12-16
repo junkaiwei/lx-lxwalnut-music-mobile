@@ -22,7 +22,10 @@ export interface PlaylistTrackChanges {
   listId: string
   added?: LX.Music.MusicInfoOnline[]
   removed?: LX.Music.MusicInfoOnline[]
-  refreshMetadataIfFirstRemoved?: boolean
+  /** A write may change the server list without returning the individual track IDs. */
+  unconfirmed?: boolean
+  addedCount?: number
+  likes?: boolean
 }
 
 export const playlistTrackKey = (source: PlaylistTrackSource, song: LX.Music.MusicInfo) => {
@@ -31,12 +34,6 @@ export const playlistTrackKey = (source: PlaylistTrackSource, song: LX.Music.Mus
   if (song.source === 'kg' && song.meta.hash) return song.meta.hash.toLowerCase()
   return String(song.meta.songId || song.id)
 }
-
-export const isFirstPlaylistTrackRemoved = (
-  first: LX.Music.MusicInfoOnline | undefined, change: PlaylistTrackChanges
-) => !!first && !!change.refreshMetadataIfFirstRemoved && !!change.removed?.some(
-  (song) => playlistTrackKey(change.source, song) === playlistTrackKey(change.source, first)
-)
 
 export const applyPlaylistTrackChanges = <T extends LX.Music.MusicInfo>(
   list: T[],
@@ -51,15 +48,15 @@ export const applyPlaylistTrackChanges = <T extends LX.Music.MusicInfo>(
 
 export const recordPlaylistTrackChanges = (
   changes: PlaylistTrackChanges,
-  into = new Map<string, LX.Music.MusicInfoOnline | null>()
 ) => {
+  const into = new Map<string, LX.Music.MusicInfoOnline | null>()
   for (const song of changes.removed ?? []) into.set(playlistTrackKey(changes.source, song), null)
   for (const song of changes.added ?? []) into.set(playlistTrackKey(changes.source, song), song)
   return into
 }
 
 export const publishPlaylistTrackChanges = (changes: PlaylistTrackChanges) => {
-  if (!changes.added?.length && !changes.removed?.length) return
+  if (!changes.added?.length && !changes.removed?.length && !changes.unconfirmed) return
   const { source, listId } = changes
   markPlaylistDetailStale(source, listId)
   if (source === 'kg') {
