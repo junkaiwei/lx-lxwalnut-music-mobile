@@ -490,3 +490,52 @@ test('a prior KG fallback failure cannot expire or retry using the new account',
   assert.deepEqual(requests, ['userid=1; token=fake-one'])
   assert.deepEqual(expired, [])
 })
+
+test('KG new-song signatures match the final HTTP query for guests and signed-in users', async () => {
+  const state = { setting: { 'common.kg_cookie': '' } }
+  const md5 = { stringMd5: value => createHash('md5').update(value).digest('hex') }
+  const shared = load('src/utils/musicSdk/kg/utils/shared.js', {
+    '@/store/setting/state': state,
+    'react-native-quick-md5': md5,
+  })
+  const wire = []
+  const request = load('src/utils/request.js', {
+    'react-native-background-timer': { setTimeout: () => 1, clearTimeout() {} },
+    './message': {},
+    './musicSdk/options': {},
+    pako: {},
+    '@/store/setting/state': state,
+    '@/utils/cookie': {},
+    './musicSdk/tx/qqCookie': parse,
+    '@/utils/log': { log: { error() {} } },
+  }, {
+    URLSearchParams,
+    global: {
+      AbortController,
+      async fetch(url, options) {
+        wire.push({ url: new URL(url), options })
+        return { headers: {}, status: 200, text: async () => '{"status":1,"data":[]}' }
+      },
+    },
+  })
+  const sdk = load('src/utils/musicSdk/kg/dailyRec.js', {
+    '../../request': request,
+    'react-native-quick-md5': md5,
+    '../../index': {},
+    './quality_detail': {},
+    './utils/shared': shared,
+    '@/store/setting/state': state,
+    '@/utils/hooks/useCookieGuard': {},
+  }).default
+  for (const token of ['', 'mock-token']) {
+    state.setting['common.kg_cookie'] = token ? 'userid=456; token=mock-token; mid=m; dfid=d' : ''
+    await sdk.getNewSongs()
+    const { url, options } = wire.at(-1)
+    assert.deepEqual(url.searchParams.getAll('token'), token ? [token] : [])
+    const { signature, ...params } = Object.fromEntries(url.searchParams)
+    assert.equal(signature, shared.signAndroidParams(params, options.body))
+    assert.equal(url.pathname, '/musicadservice/container/v1/newsong_publish')
+    assert.equal(JSON.parse(options.body).userid, token ? 456 : 0)
+    assert.equal(options.headers.Cookie, state.setting['common.kg_cookie'] || 'mid=undefined')
+  }
+})
