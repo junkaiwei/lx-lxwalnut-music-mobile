@@ -240,7 +240,8 @@ export default {
         appid: '1005',
         clientver: '20489',
         clienttime,
-        token: device.token,
+        // Match httpFetch, which omits empty query parameters.
+        ...(device.token ? { token: device.token } : {}),
         userid: Number(device.userid) || 0,
       }
       const dataMap = {
