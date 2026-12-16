@@ -5,7 +5,8 @@ import { ensurePlatformLibrary, ensurePlatformPlaylists, refreshPlatformPlaylist
 import { type PlaylistPlatform } from '@/core/platformPlaylistRequests'
 import { useSettingValue } from '@/store/setting/hook'
 import { log } from '@/utils/log'
-import { getQQLikedSongKey, resolveQQTrack, type QQTrackInput } from '@/utils/musicSdk/tx/qqTrackIdentity'
+import { resolveQQTrack, type QQTrackInput } from '@/utils/musicSdk/tx/qqTrackIdentity'
+import { getQQHeartDisplay } from '@/core/qqHeart'
 
 export const useOnDemandPlatformPlaylists = (
   source: PlaylistPlatform | 'local',
@@ -100,10 +101,10 @@ export const useIsWyLiked = (songId: string | number) => {
   return isLiked
 }
 
-export const useIsTxLiked = (track?: QQTrackInput | null) => {
+export const useIsTxLiked = (track?: QQTrackInput | null, inOwnFavorites = false) => {
   const { songId, songMid } = resolveQQTrack(track)
   const isTrackLiked = () =>
-    state.tx_liked_song_ids.has(songId || getQQLikedSongKey({ songmid: songMid }))
+    getQQHeartDisplay({ songId, songmid: songMid }, inOwnFavorites)
   const [isLiked, setIsLiked] = useState(isTrackLiked)
 
   useEffect(() => {
@@ -118,7 +119,7 @@ export const useIsTxLiked = (track?: QQTrackInput | null) => {
     return () => {
       global.state_event.off('txLikedListChanged', handleUpdate)
     }
-  }, [songId, songMid])
+  }, [songId, songMid, inOwnFavorites])
 
   return isLiked
 }

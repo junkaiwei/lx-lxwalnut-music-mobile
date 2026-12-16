@@ -101,7 +101,17 @@ test('live QQ-like hook reacts when a MID-only song gets its numeric identity af
   const state = { tx_liked_song_ids: new Set() }
   let rendered
   let callback
+  const heart = load('src/core/qqHeart.ts', {
+    '@/core/platformPlaylists': {},
+    '@/core/platformPlaylistSession': { capturePlaylistAccount: () => ({ version: 1 }) },
+    '@/core/playlistTrackChanges': {},
+    '@/store/user/state': { __esModule: true, default: state },
+    '@/utils/musicSdk/tx/user': {},
+    '@/utils/musicSdk/tx/qqTrackIdentity': qqTrackIdentity,
+    '@/utils/tools': {},
+  })
   const { useIsTxLiked } = load('src/store/user/hook.ts', {
+    '@/core/qqHeart': heart,
     react: {
       useEffect(fn) { fn() },
       useState(init) { rendered = init(); return [rendered, (next) => { rendered = next(rendered) }] },
@@ -1717,6 +1727,7 @@ test('Mine and add-song demand load only the current platform; same-account rene
   const dependencies = new Map()
   let slot = ''
   const { useOnDemandPlatformPlaylists: useLoad } = load('src/store/user/hook.ts', {
+    '@/core/qqHeart': {},
     '@/utils/musicSdk/tx/qqTrackIdentity': qqTrackIdentity,
     react: {
       useEffect(run, deps) {
@@ -2193,7 +2204,7 @@ test('NetEase reads still retry and the credential cannot change their target ac
   assert.deepEqual(received, ['MUSIC_U=account-a', 'MUSIC_U=account-a'])
 })
 
-const likeActionHarness = async (kg, tx, now = Date.now) => {
+const likeActionHarness = async (kg, tx) => {
   const settings = {
     'common.wy_cookie': 'MUSIC_U=account-a',
     ...(tx && { 'common.tx_cookie': payload() }),
@@ -2216,10 +2227,44 @@ const likeActionHarness = async (kg, tx, now = Date.now) => {
   const write = pause()
   const seen = []
   const toasts = []
+  const changes = []
+  const toast = message => toasts.push(message)
+  let clock = 0
+  let timerId = 0
+  const timers = new Map()
+  const heart = load('src/core/qqHeart.ts', {
+    '@/core/platformPlaylists': local,
+    '@/core/platformPlaylistSession': local,
+    '@/core/playlistTrackChanges': { publishPlaylistTrackChanges: change => changes.push(change) },
+    '@/store/user/state': { __esModule: true, default: local.state },
+    '@/utils/musicSdk/tx/user': { __esModule: true, default: tx ?? {} },
+    '@/utils/musicSdk/tx/qqTrackIdentity': qqTrackIdentity,
+    '@/utils/tools': { toast },
+  }, {
+    global: { i18n: { t: (key) => key }, state_event: { txLikedListChanged() {} } },
+    setTimeout: (fire, wait) => {
+      timers.set(++timerId, { fire, at: clock + wait })
+      return timerId
+    },
+    clearTimeout: id => timers.delete(id),
+  })
+  const advance = async (ms) => {
+    const until = clock + ms
+    while (true) {
+      const due = [...timers].filter(([, timer]) => timer.at <= until).sort((a, b) => a[1].at - b[1].at)[0]
+      if (!due) break
+      timers.delete(due[0])
+      clock = due[1].at
+      due[1].fire()
+      await tick()
+    }
+    clock = until
+  }
   const actions = load(
     'src/components/OnlineList/listAction.ts',
     {
       '@/core/platformPlaylists': local,
+      '@/core/qqHeart': heart,
       '@/core/playlistTrackChanges': { publishPlaylistTrackChanges() {} },
       '@/config/constant': {},
       '@/core/list': {},
@@ -2236,8 +2281,6 @@ const likeActionHarness = async (kg, tx, now = Date.now) => {
       '@/utils/musicSdk/wy/artist': {},
       '@/utils/musicSdk/wy/utils/crypto.js': {},
       '@/navigation': {},
-      '@/utils/musicSdk/tx/user': { __esModule: true, default: tx ?? {} },
-      '@/utils/musicSdk/tx/qqTrackIdentity': qqTrackIdentity,
       '@/utils/musicSdk/kg/utils/api': kg ?? {},
       '@/core/platformPlaylistSession': local,
       '@/store/setting/state': { __esModule: true, default: { setting: settings } },
@@ -2255,11 +2298,15 @@ const likeActionHarness = async (kg, tx, now = Date.now) => {
       '@/utils/tools': { toast: message => toasts.push(message) },
       '@/utils/log': { log },
     },
-    { Date: { now }, global: { i18n: { t: (key) => key }, lx: { isEnableLog: false } } }
+    { global: { i18n: { t: (key) => key }, lx: { isEnableLog: false } } }
   )
   return {
     ...local,
     actions,
+    heart,
+    changes,
+    advance,
+    switchQQ: q.replace,
     seen,
     toasts,
     settings,
@@ -2739,7 +2786,7 @@ test('failed likes preload or a switched account never writes the queued heart a
   }
 })
 
-test('QQ favorites use the active directory for direct unlike, ordinary contexts use the shared liked read', async () => {
+test('QQ own favorites force the initial filled display; a cold read cannot reverse the displayed intent', async () => {
   for (const listId of ['tx__99', 'tx__100', 'search', undefined]) {
     let reads = 0
     const writes = []
@@ -2754,9 +2801,11 @@ test('QQ favorites use the active directory for direct unlike, ordinary contexts
     })
     const account = f.capturePlaylistAccount('tx')
     await f.refreshPlatformPlaylists('tx', account, true)
-    const action = f.actions.handleTxLikeMusic({
-      source: 'tx', id: 'tx_42', meta: { songId: '42' },
-    }, listId)
+    const song = { source: 'tx', id: 'tx_42', meta: { songId: '42' } }
+    const inOwnFavorites = listId === 'tx__99'
+    const action = f.actions.handleTxLikeMusic(song, listId)
+    assert.equal(f.heart.getQQHeartDisplay(song, inOwnFavorites), !inOwnFavorites)
+    await f.advance(500)
     if (listId === 'tx__99') assert.equal(reads, 0)
     else {
       await tick()
@@ -2764,64 +2813,102 @@ test('QQ favorites use the active directory for direct unlike, ordinary contexts
       assert.deepEqual(writes, [])
       pending.resolve({ list: [{ mid: '42' }], hasMore: false })
     }
-    assert.equal(await action, listId === 'tx__99')
-    assert.deepEqual(writes, [['42', false]])
-    assert.equal(f.state.tx_liked_song_ids.has('42'), false)
+    assert.equal(await action, inOwnFavorites ? true : undefined)
+    assert.deepEqual(writes, inOwnFavorites ? [['42', false]] : [])
+    assert.equal(f.state.tx_liked_song_ids.has('42'), !inOwnFavorites)
   }
 })
 
-test('QQ ignores reversal throughout a 50-tap burst after a confirmed add, without queuing or rereading likes', async () => {
-  let now = NOW
-  let reads = 0
+test('QQ heart shows the intent immediately and 50 taps at 200 ms never write an unchanged state', async () => {
   const writes = []
-  const adding = pause()
-  let confirmedAt
   const f = await likeActionHarness(undefined, {
-    getFavSongs: async () => {
-      reads++
-      return { list: [], hasMore: false }
-    },
-    likeSong: async (id, like) => {
-      writes.push([id, like])
-      if (id === '42') {
-        if (like) {
-          await adding.promise
-          confirmedAt = now
-        } else if (now - confirmedAt < 500) {
-          throw new Error('删除歌曲失败，错误码: 2001')
-        }
-      }
+    getFavSongs: async () => ({ list: [], hasMore: false }),
+    likeSong: async (...args) => { writes.push(args); return true },
+  })
+  await f.refreshPlatformFavoriteSongs(f.capturePlaylistAccount('tx'))
+  const song = { source: 'tx', id: 'tx_Heart42', meta: { id: '42', songId: 'Heart42' } }
+  let result
+  for (let i = 0; i < 50; i++) {
+    result = f.actions.handleTxLikeMusic(song)
+    assert.equal(f.heart.getQQHeartDisplay(song), i % 2 === 0)
+    assert.equal(f.state.tx_liked_song_ids.has('42'), false)
+    if (i < 49) await f.advance(200)
+  }
+  await f.advance(500)
+  await result
+  assert.deepEqual(writes, [])
+  const click = f.actions.handleTxLikeMusic(song)
+  await f.advance(499)
+  assert.deepEqual(writes, [])
+  await f.advance(1)
+  await click
+  assert.deepEqual(writes, [['42', true]])
+  assert.equal(f.state.tx_liked_song_ids.has('42'), true)
+})
+
+test('QQ heart keeps the last intent while a write is in flight and waits before reversing it', async () => {
+  const writes = []
+  const first = pause()
+  const f = await likeActionHarness(undefined, {
+    getFavSongs: async () => ({ list: [], hasMore: false }),
+    likeSong: async (...args) => {
+      writes.push(args)
+      if (writes.length === 1) await first.promise
       return true
     },
-  }, () => now)
-  const music = id => ({ source: 'tx', id: 'tx_' + id, meta: { songId: id } })
-  const heart = (id = '42') => f.actions.handleTxLikeMusic(music(id), 'tx__100')
+  })
+  await f.refreshPlatformFavoriteSongs(f.capturePlaylistAccount('tx'))
+  const song = { source: 'tx', id: 'tx_Heart43', meta: { id: '43', songId: 'Heart43' } }
+  const add = f.actions.handleTxLikeMusic(song)
+  await f.advance(500)
+  assert.deepEqual(writes, [['43', true]])
+  const remove = f.actions.handleTxLikeMusic(song)
+  assert.equal(f.heart.getQQHeartDisplay(song), false)
+  await f.advance(500)
+  assert.deepEqual(writes, [['43', true]])
+  first.resolve()
+  await add
+  await f.advance(499)
+  assert.deepEqual(writes, [['43', true]])
+  await f.advance(1)
+  await remove
+  assert.deepEqual(writes, [['43', true], ['43', false]])
+  assert.equal(f.heart.getQQHeartDisplay(song), false)
+})
 
-  const first = heart()
-  await tick()
-  await heart()
-  assert.deepEqual(writes, [['42', true]])
-  now += 100
-  adding.resolve()
-  await first
-  assert.equal(f.state.tx_liked_song_ids.has('42'), true)
-  const addedAt = now
+test('QQ heart rolls the display back on write failure without retrying', async () => {
+  const writes = []
+  const f = await likeActionHarness(undefined, {
+    getFavSongs: async () => ({ list: [], hasMore: false }),
+    likeSong: async (...args) => { writes.push(args); throw new Error('write failed') },
+  })
+  const song = { source: 'tx', id: 'tx_Heart44', meta: { id: '44', songId: 'Heart44' } }
+  const write = f.actions.handleTxLikeMusic(song)
+  assert.equal(f.heart.getQQHeartDisplay(song), true)
+  await f.advance(500)
+  await write
+  await f.advance(1500)
+  assert.deepEqual(writes, [['44', true]])
+  assert.equal(f.heart.getQQHeartDisplay(song), false)
+  assert.deepEqual(f.toasts, ['op_failed_with_message'])
+})
 
-  for (let ms = 100; ms < 10_000; ms += 200) {
-    now = addedAt + ms
-    await heart()
-    assert.equal(f.state.tx_liked_song_ids.has('42'), true)
-  }
-  await heart('43')
-  assert.deepEqual(writes, [['42', true], ['43', true]])
-  assert.equal(reads, 1)
-  assert.deepEqual(f.toasts, ['like_success', 'like_success'])
-
-  now = addedAt + 9900 + 2000
-  await heart()
-  assert.deepEqual(writes, [['42', true], ['43', true], ['42', false]])
-  assert.equal(f.state.tx_liked_song_ids.has('42'), false)
-  assert.equal(reads, 1)
+test('QQ pending heart does not leak into a new account even for the same song', async () => {
+  const writes = []
+  const f = await likeActionHarness(undefined, {
+    getFavSongs: async () => ({ list: [], hasMore: false }),
+    likeSong: async (...args) => { writes.push(args); return true },
+  })
+  const song = { source: 'tx', meta: { id: '45', songId: 'Heart45' } }
+  const old = f.actions.handleTxLikeMusic(song)
+  assert.equal(f.heart.getQQHeartDisplay(song), true)
+  const cookie = payload('54321')
+  f.settings['common.tx_cookie'] = cookie
+  f.switchQQ(cookie)
+  assert.equal(f.heart.getQQHeartDisplay(song), false)
+  await f.advance(500)
+  await old
+  assert.deepEqual(writes, [])
 })
 
 test('a normal NetEase playlist with a favorites-looking name still waits and toggles the heart', async () => {
