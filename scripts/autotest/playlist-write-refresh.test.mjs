@@ -30,7 +30,7 @@ const page = (list, total, number, img = 'fresh') => ({
 
 const fixture = (favorite = false, cached = true) => {
   const effects = []
-  const cleanups = []
+  const hooks = []
   const reads = []
   const timers = new Map()
   const header = []
@@ -38,7 +38,28 @@ const fixture = (favorite = false, cached = true) => {
   const listeners = new Map()
   let visible = true
   let timerId = 0
-  let refCalls = 0
+  let hookIndex = 0
+  let accountVersion = 1
+  let info = { source: 'tx', id: '42', img: 'entry', total: 90 }
+  const sameDeps = (left, right) => left && right && left.length === right.length &&
+    left.every((value, i) => Object.is(value, right[i]))
+  const remember = (create, deps) => {
+    const index = hookIndex++
+    const previous = hooks[index]
+    if (previous && sameDeps(deps, previous.deps)) return previous.value
+    const value = create()
+    hooks[index] = { value, deps }
+    return value
+  }
+  const trackEffect = (fn, deps) => {
+    const index = hookIndex++
+    const previous = hooks[index]
+    if (previous && sameDeps(deps, previous.deps)) return
+    effects.push(() => {
+      previous?.cleanup?.()
+      hooks[index] = { deps, cleanup: fn() }
+    })
+  }
   let shown = []
   let status
   const nativeList = {
@@ -60,12 +81,12 @@ const fixture = (favorite = false, cached = true) => {
     'react/jsx-runtime': { jsx: (_tag, props) => props },
     react: {
       forwardRef: fn => fn,
-      useRef: value => ({ current: ++refCalls === 1 ? nativeList : value }),
-      useState: value => [value, () => {}],
-      useEffect: fn => effects.push(fn),
-      useLayoutEffect: fn => effects.push(fn),
-      useImperativeHandle: (ref, create) => { ref.current = create() },
-      useCallback: fn => fn,
+      useRef: value => remember(() => ({ current: hookIndex === 1 ? nativeList : value }), []),
+      useState: value => remember(() => [value, () => {}], []),
+      useEffect: trackEffect,
+      useLayoutEffect: trackEffect,
+      useImperativeHandle: (ref, create, deps) => { ref.current = remember(create, deps) },
+      useCallback: (fn, deps) => remember(() => fn, deps),
     },
     '@/components/OnlineList': {},
     '@/core/songlist': {
@@ -77,7 +98,7 @@ const fixture = (favorite = false, cached = true) => {
       getPlaylistDetailGeneration() { return {} },
       needsPlaylistPageRebuild() { return false },
       setListDetail(result, id, number) {
-        assert.equal(id, '42')
+        assert.equal(id, info.id)
         assert.equal(number, 1)
         state.listDetailInfo = { ...result }
         return state.listDetailInfo
@@ -87,7 +108,7 @@ const fixture = (favorite = false, cached = true) => {
     },
     '@/store/songlist/state': { __esModule: true, default: state },
     './listAction': {},
-    './state': { useListInfo: () => ({ source: 'tx', id: '42', img: 'entry', total: 90 }) },
+    './state': { useListInfo: () => info },
     './detailDisplay': load('screens/SonglistDetail/detailDisplay.ts', {}),
     '@/store/player/state': {},
     '@/config/constant': {},
@@ -96,8 +117,8 @@ const fixture = (favorite = false, cached = true) => {
     '@/store/user/hook': { useTxSubscribedPlaylists: () => [], useWySubscribedPlaylists() {}, useKgSubscribedPlaylists() {} },
     '@/core/playlistTrackChanges': changes,
     '@/core/platformPlaylists': { isOwnFavoriteList: () => favorite },
-    '@/core/platformPlaylistSession': { capturePlaylistAccount: () => ({ version: 1 }), isCurrentPlaylistAccount: () => true },
-    '@/utils/debugLog': {},
+    '@/core/platformPlaylistSession': { capturePlaylistAccount: () => ({ version: accountVersion }), isCurrentPlaylistAccount: account => account.version === accountVersion },
+    '@/utils/debugLog': { logListHead() {} },
     '@/utils/tools': { toast: value => toasts.push(value) },
     '@/utils/listSearch': { filterOnlineList: list => list },
     '@/core/listLocator': { registerListLocator: () => () => {} },
@@ -108,17 +129,25 @@ const fixture = (favorite = false, cached = true) => {
     clearTimeout: id => timers.delete(id),
   }).default
   const api = {}
-  const view = component({ searchText: '', isDetailVisible: () => visible, onDetailLoaded: value => header.push(value) }, api)
-  effects.forEach(effect => {
-    const cleanup = effect()
-    if (cleanup) cleanups.push(cleanup)
-  })
+  const props = { searchText: '', isDetailVisible: () => visible, onDetailLoaded: value => header.push(value) }
+  let view
+  const render = (next = {}, nextInfo = info) => {
+    Object.assign(props, next)
+    info = nextInfo
+    hookIndex = 0
+    view = component(props, api)
+    effects.splice(0).forEach(effect => effect())
+  }
+  render()
   return {
-    api: api.current, view, reads, timers, header, toasts,
+    get api() { return api.current },
+    get view() { return view },
+    render, reads, timers, header, toasts,
+    setAccountVersion: value => { accountVersion = value },
     hide: () => { visible = false },
     setDetail: value => { state.listDetailInfo = value },
     detail: () => state.listDetailInfo,
-    unmount: () => cleanups.forEach(cleanup => cleanup()),
+    unmount: () => hooks.forEach(hook => hook?.cleanup?.()),
     write: data => listeners.get('playlist_updated')({ source: 'tx', listId: '42', ...data }),
     show: () => ids(shown),
     status: () => status,
@@ -233,4 +262,54 @@ test('a visible detail can reclaim the shared slot on pagination and request its
   await tick()
   assert.deepEqual(p.show(), ['A', 'B', 'C', 'D'])
   assert.equal(p.status(), 'end')
+})
+
+test('late first-song cover does not clear leaderboard rows or send another request', async () => {
+  for (const initialCover of ['', 'cached']) {
+    const p = fixture(false, false)
+    const requests = []
+    const makeLoader = cover => ({
+      getPage: async (...args) => {
+        requests.push(args)
+        return page([song('A'), song('B')], 2, 1, cover)
+      },
+    })
+    p.render({ loader: makeLoader(initialCover) }, { source: 'tx', id: '42', name: '榜单', img: initialCover })
+    await p.api.loadList('tx', '42')
+    assert.deepEqual(p.show(), ['A', 'B'])
+    if (!initialCover) {
+      p.render({ loader: makeLoader('first-song') }, { source: 'tx', id: '42', name: '新标题', img: 'first-song' })
+    }
+    assert.deepEqual(p.show(), ['A', 'B'])
+    assert.equal(p.status(), 'end')
+    assert.deepEqual(requests, [[1, false]])
+  }
+})
+
+test('a real list or mode change clears the visible rows', async () => {
+  const p = fixture()
+  await p.api.loadList('tx', '42')
+  assert.deepEqual(p.show(), ['A', 'B', 'C'])
+  p.render({}, { source: 'tx', id: '97' })
+  assert.deepEqual(p.show(), [])
+  p.api.loadLocalList([song('local')])
+  assert.deepEqual(p.show(), ['local'])
+  p.render({ useLocalData: true })
+  assert.deepEqual(p.show(), [])
+})
+
+test('switching the online account clears old tracks and rejects its in-flight response', async () => {
+  const p = fixture()
+  await p.api.loadList('tx', '42')
+  assert.deepEqual(p.show(), ['A', 'B', 'C'])
+  p.setAccountVersion(2)
+  p.render()
+  assert.deepEqual(p.show(), [])
+  assert.equal(p.reads.length, 2)
+  p.reads[0].resolve(page([song('old')], 1, 1))
+  await tick()
+  assert.deepEqual(p.show(), [])
+  p.reads[1].resolve(page([song('new')], 1, 1))
+  await tick()
+  assert.deepEqual(p.show(), ['new'])
 })

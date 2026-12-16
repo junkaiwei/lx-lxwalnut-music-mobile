@@ -131,8 +131,8 @@ export default forwardRef<MusicListType, MusicListProps>(
 
     const filterList = filterOnlineList
 
-    const detailAccountVersion = heartSource ? capturePlaylistAccount(heartSource).version : -1
-    const previousAccountVersion = useRef(detailAccountVersion)
+    const detailAccountVersion = !useLocalData && heartSource ? capturePlaylistAccount(heartSource).version : -1
+    const previousAccount = useRef({ source: info.source, id: info.id, useLocalData, version: detailAccountVersion })
     const fuzzySearchRef = useRef(isFuzzySearch)
     fuzzySearchRef.current = isFuzzySearch
     const readGeneration = useRef(0)
@@ -335,14 +335,24 @@ export default forwardRef<MusicListType, MusicListProps>(
       fullListRef.current = []
       fullLoadRef.current = null
       fullLoadedRef.current = false
-      const accountChanged = previousAccountVersion.current !== detailAccountVersion
-      previousAccountVersion.current = detailAccountVersion
-      if (!heartSource || useLocalData || loader) return
+      return () => {
+        clearTimeout(scheduledRefresh.current)
+        scheduledRefresh.current = undefined
+      }
+    }, [info.id, info.source, useLocalData, detailAccountVersion])
+
+    useLayoutEffect(() => {
+      const previous = previousAccount.current
+      const accountChanged = previous.source === info.source && previous.id === info.id &&
+        previous.useLocalData === useLocalData && previous.version !== detailAccountVersion
+      previousAccount.current = { source: info.source, id: info.id, useLocalData, version: detailAccountVersion }
+      if (!heartSource || useLocalData) return
       if (accountChanged && isDetailVisible()) {
         const detail = songlistState.listDetailInfo
         if (detail.source === info.source && detail.id === info.id) clearListDetail()
         void refreshDetail('initial').catch(() => {})
       }
+      if (loader) return
       const account = capturePlaylistAccount(heartSource)
       const onWrite = (change: PlaylistTrackChanges) => {
         if (change.source !== heartSource || !isCurrentPlaylistAccount(account) ||
@@ -387,11 +397,7 @@ export default forwardRef<MusicListType, MusicListProps>(
         }, 100)
       }
       global.app_event.on('playlist_updated', onWrite)
-      return () => {
-        global.app_event.off('playlist_updated', onWrite)
-        clearTimeout(scheduledRefresh.current)
-        scheduledRefresh.current = undefined
-      }
+      return () => global.app_event.off('playlist_updated', onWrite)
     }, [heartSource, info.id, info.source, useLocalData, loader, detailAccountVersion,
       onDetailLoaded, createDetailInfo, isDetailVisible, refreshDetail])
 
