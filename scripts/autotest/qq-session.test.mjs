@@ -2767,6 +2767,7 @@ test('heart on the active account’s own liked playlist unlikes directly before
   assert.deepEqual(f.seen, [[42, false]])
   f.write.resolve(wyOk)
   assert.equal(await action, true)
+  assert.deepEqual(f.toasts, [])
 })
 
 test('failed likes preload or a switched account never writes the queued heart action', async () => {
@@ -2815,6 +2816,7 @@ test('QQ own favorites force the initial filled display; a cold read cannot reve
     assert.equal(await action, inOwnFavorites ? true : undefined)
     assert.deepEqual(writes, inOwnFavorites ? [['42', false]] : [])
     assert.equal(f.state.tx_liked_song_ids.has('42'), !inOwnFavorites)
+    assert.deepEqual(f.toasts, [])
   }
 })
 
@@ -2924,6 +2926,7 @@ test('a normal NetEase playlist with a favorites-looking name still waits and to
   assert.deepEqual(f.seen, [[42, true]])
   f.write.resolve(wyOk)
   await action
+  assert.deepEqual(f.toasts, [])
 })
 
 test('KuGou explicit unlike only looks up a missing fileId, following a full page with no reliable total', async () => {
@@ -2955,6 +2958,7 @@ test('KuGou explicit unlike only looks up a missing fileId, following a full pag
   assert.equal(f.arePlatformLikesReady(account), false)
   assert.deepEqual(offsets, [1, 2])
   assert.deepEqual(writes, [810])
+  assert.deepEqual(f.toasts, [])
 })
 
 test('each platform shares first likes load and merges latest acknowledged writes without unread retry', async () => {
