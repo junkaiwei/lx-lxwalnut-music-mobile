@@ -335,7 +335,7 @@ export default forwardRef<OnlineListType, OnlineListProps>(
                 return
               toast(t('list_edit_action_tip_remove_success'))
 
-              publishPlaylistTrackChanges({ source: 'wy', listId: playlistId, refreshMetadataIfFirstRemoved: true, removed: musicInfos })
+              publishPlaylistTrackChanges({ source: 'wy', listId: playlistId, likes, removed: musicInfos })
               hancelExitSelect()
             })
             .catch((err) => {
@@ -366,7 +366,7 @@ export default forwardRef<OnlineListType, OnlineListProps>(
 
               const confirmed = new Set<string>(result.confirmedIds)
               publishPlaylistTrackChanges({
-                source: 'tx', listId: playlistId, refreshMetadataIfFirstRemoved: true,
+                source: 'tx', listId: playlistId, likes,
                 removed: musicInfos.filter((music) => confirmed.has(getQQLikedSongKey(music))),
               })
               hancelExitSelect()
@@ -430,7 +430,7 @@ export default forwardRef<OnlineListType, OnlineListProps>(
                   : `已移除 ${ids.length} 首，另有 ${musicInfos.length - ids.length} 首未确认移除`)
 
                 publishPlaylistTrackChanges({
-                  source: 'kg', listId: playlistId, refreshMetadataIfFirstRemoved: true, removed: selected.map(({ music }) => music),
+                  source: 'kg', listId: playlistId, likes, removed: selected.map(({ music }) => music),
                 })
                 hancelExitSelect()
               } else {

@@ -158,8 +158,6 @@ const getQQCollectedPlaylists = async (isFresh: () => boolean) => {
   return [...collected.values()]
 }
 
-const directoryRevisions = { wy: 0, tx: 0, kg: 0 }
-
 const refreshQQPlaylistGroup = (
   account: PlaylistAccount,
   collected: boolean
@@ -176,7 +174,6 @@ const refreshQQPlaylistGroup = (
       if (collected) markLoaded(account, read)
       else {
         userState.tx_playlist_account_version = account.version
-        directoryRevisions.tx++
       }
       setTxSubscribedPlaylists(collected ? [...other, ...lists] : [...lists, ...other])
     },
@@ -226,44 +223,10 @@ export const refreshPlatformPlaylists = (
     (apply) => {
       if (!apply) return
       markLoaded(account, 'playlists')
-      directoryRevisions[source]++
       apply()
     },
     'playlists'
   )
-}
-
-export interface PlaylistDirectoryMetadata {
-  cover: string
-  total: number
-}
-
-export const refreshPlaylistDirectoryMetadata = async (
-  account: PlaylistAccount, listId: string, shouldContinue = () => true
-): Promise<PlaylistDirectoryMetadata | undefined> => {
-  const active = () => account.cookie && isCurrentPlaylistAccount(account) && shouldContinue()
-  if (!active()) return
-  const { source } = account
-  let before
-  do {
-    before = directoryRevisions[source]
-    await refreshPlatformPlaylists(source, account, true, true)
-    if (!active()) return
-    // Later writes cancel the earlier directory read, not the outstanding first-track refresh.
-  } while (directoryRevisions[source] === before)
-  if (source === 'wy') {
-    const row = userState.wy_subscribed_playlists.find((item) => String(item.id) === listId.replace(/^wy__/, ''))
-    if (row) return { cover: row.coverImgUrl, total: row.trackCount }
-  } else if (source === 'tx') {
-    const id = listId.replace(/^tx__/, '')
-    const row = userState.tx_subscribed_playlists.find((item) => !item.isCollected && (String(item.tid) === id || item.id === 'tx__' + id))
-    if (row) return { cover: row.cover, total: row.songCount }
-  } else {
-    const id = listId.replace(/^kg__|^collection_/, '')
-    const row = userState.kg_subscribed_playlists.find((item) => !item.isCollected &&
-      (String(item.id).replace(/^kg__|^collection_/, '') === id || String(item.listid) === id))
-    if (row) return { cover: row.cover, total: row.songCount }
-  }
 }
 
 export const arePlatformPlaylistsReady = (account: PlaylistAccount, createdOnly = true) =>

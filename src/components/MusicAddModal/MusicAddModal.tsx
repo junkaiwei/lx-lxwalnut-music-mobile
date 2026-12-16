@@ -118,7 +118,7 @@ export default forwardRef<MusicAddModalType, MusicAddModalProps>(({ onAdded }, r
               return
             const sourcePlaylistId = fromListId.replace('wy__', '')
 
-            publishPlaylistTrackChanges({ source: 'wy', listId: toListId, added: musicInfo.source === 'wy' ? [musicInfo] : [] })
+            publishPlaylistTrackChanges({ source: 'wy', listId: toListId, likes, added: musicInfo.source === 'wy' ? [musicInfo] : [] })
             return wyApi.manipulatePlaylistTracks('del', sourcePlaylistId, [songId], account)
           })
           .then(() => {
@@ -133,7 +133,7 @@ export default forwardRef<MusicAddModalType, MusicAddModalProps>(({ onAdded }, r
             onAdded?.()
             toast(t('list_edit_action_tip_move_success'))
 
-            publishPlaylistTrackChanges({ source: 'wy', listId: sourcePlaylistId, refreshMetadataIfFirstRemoved: true, removed: musicInfo.source === 'wy' ? [musicInfo] : [] })
+            publishPlaylistTrackChanges({ source: 'wy', listId: sourcePlaylistId, likes, removed: musicInfo.source === 'wy' ? [musicInfo] : [] })
           })
           .catch((err) => {
             if (!isCurrentPlaylistAccount(account)) return
@@ -156,7 +156,7 @@ export default forwardRef<MusicAddModalType, MusicAddModalProps>(({ onAdded }, r
             onAdded?.()
             toast(t('list_edit_action_tip_add_success'))
 
-            publishPlaylistTrackChanges({ source: 'wy', listId: toListId, added: musicInfo.source === 'wy' ? [musicInfo] : [] })
+            publishPlaylistTrackChanges({ source: 'wy', listId: toListId, likes, added: musicInfo.source === 'wy' ? [musicInfo] : [] })
           })
           .catch((err) => {
             if (!isCurrentPlaylistAccount(account)) return
@@ -214,7 +214,7 @@ export default forwardRef<MusicAddModalType, MusicAddModalProps>(({ onAdded }, r
               return
 
             if (result.confirmedIds.includes(getQQLikedSongKey(musicInfo)))
-              publishPlaylistTrackChanges({ source: 'tx', listId: toListId, added: [musicInfo] })
+              publishPlaylistTrackChanges({ source: 'tx', listId: toListId, likes: result.isLikedPlaylist, added: [musicInfo] })
             return txApi.removeSongFromPlaylist(sourcePlaylistId, [String(songMid)])
           })
           .then((result) => {
@@ -230,7 +230,7 @@ export default forwardRef<MusicAddModalType, MusicAddModalProps>(({ onAdded }, r
             toast(t('list_edit_action_tip_move_success'))
 
             if (result.confirmedIds.includes(getQQLikedSongKey(musicInfo)))
-              publishPlaylistTrackChanges({ source: 'tx', listId: sourcePlaylistId, refreshMetadataIfFirstRemoved: true, removed: [musicInfo] })
+              publishPlaylistTrackChanges({ source: 'tx', listId: sourcePlaylistId, likes, removed: [musicInfo] })
           })
           .catch((err) => {
             if (!isCurrentPlaylistAccount(account)) return
@@ -253,7 +253,7 @@ export default forwardRef<MusicAddModalType, MusicAddModalProps>(({ onAdded }, r
             onAdded?.()
             toast(t('list_edit_action_tip_add_success'))
             if (result.confirmedIds.includes(getQQLikedSongKey(musicInfo)))
-              publishPlaylistTrackChanges({ source: 'tx', listId: toListId, added: [musicInfo] })
+              publishPlaylistTrackChanges({ source: 'tx', listId: toListId, likes: result.isLikedPlaylist, added: [musicInfo] })
           })
           .catch((err) => {
             if (!isCurrentPlaylistAccount(account)) return
@@ -314,7 +314,7 @@ export default forwardRef<MusicAddModalType, MusicAddModalProps>(({ onAdded }, r
               )
                 return
 
-              publishPlaylistTrackChanges({ source: 'kg', listId: String(toListId), added: musicInfo.source === 'kg' ? [musicInfo] : [] })
+              publishPlaylistTrackChanges({ source: 'kg', listId: String(toListId), likes, added: musicInfo.source === 'kg' ? [musicInfo] : [] })
               return removeKgSongsFromPlaylist(kgCookie, Number(sourcePlaylistId), [songHash])
             } else {
               throw new Error(result.message || t('list_edit_action_tip_move_failed'))
@@ -333,7 +333,7 @@ export default forwardRef<MusicAddModalType, MusicAddModalProps>(({ onAdded }, r
               onAdded?.()
               toast(t('list_edit_action_tip_move_success'))
 
-              publishPlaylistTrackChanges({ source: 'kg', listId: sourcePlaylistId, refreshMetadataIfFirstRemoved: true, removed: musicInfo.source === 'kg' ? [musicInfo] : [] })
+              publishPlaylistTrackChanges({ source: 'kg', listId: sourcePlaylistId, likes, removed: musicInfo.source === 'kg' ? [musicInfo] : [] })
             } else {
               toast(result?.message || t('list_edit_action_tip_move_failed'))
             }

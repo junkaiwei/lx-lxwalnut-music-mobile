@@ -3,7 +3,6 @@ import { BackHandler, PanResponder } from 'react-native'
 import { Navigation } from 'react-native-navigation'
 import { PLAY_DETAIL_SCREEN } from '@/navigation/screenNames'
 import { createPlaybackReturnTracker } from './playbackReturn'
-import { type PlaylistDirectoryMetadata } from '@/core/platformPlaylists'
 import MusicList, { type MusicListType, type PlaylistLoader } from './MusicList'
 import MusicPositionModal, {
   type MusicPositionModalType,
@@ -515,17 +514,7 @@ export default ({
     if (!detail) return
     const current = detailRef.current
     if (current.id !== info.id || current.source !== info.source) return
-    setDetailInfo((prev) => ({ ...detail, imgUrl: detail.imgUrl || prev.imgUrl }))
-  }, [info.id, info.source])
-
-  const applyPlaylistMetadata = useCallback((metadata: PlaylistDirectoryMetadata) => {
-    const current = detailRef.current
-    if (current.id !== info.id || current.source !== info.source) return
-    setDetailInfo((prev) => ({
-      ...prev,
-      imgUrl: metadata.cover || prev.imgUrl,
-      total: metadata.total ?? prev.total,
-    }))
+    setDetailInfo(detail)
   }, [info.id, info.source])
 
   const refreshList = useCallback((force = false) => {
@@ -537,6 +526,10 @@ export default ({
   }, [info.id, info.source, updateDetail])
 
   const hostId = componentId ?? commonState.componentIds.find(({ name }) => name === COMPONENT_IDS.home)?.id
+  const hostNavId = useRef(commonState.navActiveId).current
+  const isDetailVisible = useCallback(() =>
+    commonState.componentIds[commonState.componentIds.length - 1]?.id === hostId &&
+    (!!componentId || commonState.navActiveId === hostNavId), [componentId, hostId, hostNavId])
   useEffect(() => {
     if (!hostId || useLocalData || loader || playListContext !== 'playlist') return
     const navId = commonState.navActiveId
@@ -733,7 +726,7 @@ export default ({
           useLocalData={useLocalData}
           onListUpdate={handleListUpdate}
           onDetailLoaded={updateDetail}
-          onPlaylistMetadata={applyPlaylistMetadata}
+          isDetailVisible={isDetailVisible}
           loader={loader}
           playListContext={playListContext}
           ListHeaderComponent={ListHeaderComponent}

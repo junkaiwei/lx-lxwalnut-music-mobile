@@ -436,7 +436,7 @@ export const handleLikeMusic = async (musicInfo: LX.Music.MusicInfoOnline, listI
           !p.subscribed && Number(p.specialType) === 5 && String(p.userId) === String(userState.wy_uid)
         )
         if (favorites) publishPlaylistTrackChanges({
-          source: 'wy', listId: String(favorites.id), ...(like ? { added: [musicInfo] } : { removed: [musicInfo] }),
+          source: 'wy', listId: String(favorites.id), likes: true, ...(like ? { added: [musicInfo] } : { removed: [musicInfo] }),
         })
         toast(global.i18n.t(like ? 'like_success' : 'unlike_success'))
         return unlike
@@ -489,7 +489,7 @@ export const handleKgLikeMusic = async (musicInfo: LX.Music.MusicInfoOnline, lis
         if (!isCurrentPlaylistAccount(account)) return
         if (result.success) {
           if (commitPlatformLikeWrite(account, [likeKey], true)) {
-            publishPlaylistTrackChanges({ source: 'kg', listId: String(favoritesPlaylist.id), added: [musicInfo] })
+            publishPlaylistTrackChanges({ source: 'kg', listId: String(favoritesPlaylist.id), likes: true, added: [musicInfo] })
             toast(global.i18n.t('like_success'))
           }
         } else {
@@ -532,7 +532,7 @@ export const handleKgLikeMusic = async (musicInfo: LX.Music.MusicInfoOnline, lis
           if (!isCurrentPlaylistAccount(account)) return
           if (removeResult.success) {
             if (commitPlatformLikeWrite(account, [likeKey], false)) {
-              publishPlaylistTrackChanges({ source: 'kg', listId: String(favoritesPlaylist.id), removed: [musicInfo] })
+              publishPlaylistTrackChanges({ source: 'kg', listId: String(favoritesPlaylist.id), likes: true, removed: [musicInfo] })
               toast(global.i18n.t('unlike_success'))
               return unlike
             }
