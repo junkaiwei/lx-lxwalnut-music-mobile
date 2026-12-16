@@ -23,7 +23,9 @@ import settingActions from '@/store/setting/action'
 import listState from '@/store/list/state'
 import userState from '@/store/user/state'
 import { getListMusics } from '@/core/list'
-import { getDailyRecommendation } from '@/core/dailyRecommendation'
+import {
+  getDailyRecommendation, getRecommendationDayKey, getRecommendationSessionKey, preloadDailyRecommendation,
+} from '@/core/dailyRecommendation'
 import BackgroundTimer from 'react-native-background-timer'
 import {
   startXiaoAiService,
@@ -361,7 +363,18 @@ async function handleDailyRecommend(platform: string): Promise<void> {
       emitLog('error', `${sourceName} 暂不支持每日推荐`)
       return
     }
-    songs = (await getDailyRecommendation(source)).songs
+    if (source === 'tx') {
+      const account = getRecommendationSessionKey('tx')
+      if (!account) throw new Error('未设置QQ音乐Cookie')
+      const day = getRecommendationDayKey()
+      const result = await musicSdk.tx.dailyRec.getDailyRecommend(
+        0, async () => (await preloadDailyRecommendation('tx')).playlistIds
+      )
+      if (account !== getRecommendationSessionKey('tx') || day !== getRecommendationDayKey()) return
+      songs = result?.list ?? []
+    } else {
+      songs = (await getDailyRecommendation(source)).songs
+    }
   } catch (err: any) {
     emitLog('error', `获取${sourceName}每日推荐失败: ${err?.message}`)
     log.error(`XIAOAI daily_recommend_failed source=${source} reason=${err?.message}`)

@@ -266,7 +266,7 @@ test('KG guest daily requests reuse generated device identity without marking lo
   assert.equal(requests.at(-1).options.params.userid, 456)
   assert.equal(expired.length, 1)
   await home.getGuessSongs()
-  assert.equal(requests.at(-1).options.headers.Cookie, setting['common.kg_cookie'])
+  assert.equal(requests.at(-1).options.headers.Cookie, 'mid=my-mid')
   assert.equal(requests.at(-1).options.body.mid, 'my-mid')
 })
 
@@ -342,4 +342,151 @@ test('QQ cached daily detail keeps the real ID, metadata and full track list for
   assert.equal(result.detail.info.author, 'QQ')
   assert.equal(result.detail.list.length, 35)
   assert.equal(result.detail.maxPage, 2)
+})
+
+test('XiaoAi QQ daily uses the legacy fallback path and shares candidate discovery', async () => {
+  const calls = []
+  const pushed = []
+  const legacyResult = deferred()
+  let account = 'account-a'
+  const xiaoai = load('src/core/xiaoaiService.ts', {
+    '@/utils/log': { log: { error() {} } },
+    '@/utils/tools': {},
+    '@/utils/voiceCommandHandler': { parseVoiceCommand: () => ({ type: 'daily_recommend', platform: 'tx' }) },
+    '@/utils': {},
+    '@/config/platform': { PLATFORM_LABELS: { tx: 'QQ' } },
+    '@/core/xiaomusic/xiaomiCloud': {},
+    '@/core/xiaomusic/push': {},
+    '@/core/xiaomusic/xiaomiPlaylistService': {
+      pushPlaylist: (songs) => { pushed.push(songs) }, getDisplaySong() {}, getCurrent() {},
+    },
+    '@/core/xiaomusic/xiaoaiCast': { isCastActive: () => false },
+    '@/utils/musicSdk': { tx: { dailyRec: { async getDailyRecommend(retry, candidates) {
+      calls.push([retry, await candidates()])
+      return legacyResult.promise
+    } } } },
+    '@/store/setting/state': { setting: {} },
+    '@/store/setting/action': {},
+    '@/store/list/state': {},
+    '@/store/user/state': {},
+    '@/core/list': {},
+    '@/core/dailyRecommendation': {
+      getRecommendationDayKey: () => '2026-12-16',
+      getRecommendationSessionKey: () => account,
+      preloadDailyRecommendation: async () => ({ playlistIds: [] }),
+      getDailyRecommendation: () => { throw new Error('QQ voice should keep the old fallbacks') },
+    },
+    'react-native-background-timer': {},
+    '@/utils/nativeModules/utils': {},
+  })
+  const first = xiaoai.executeTextCommand('QQ daily')
+  legacyResult.resolve({ list: [song] })
+  await first
+  assert.deepEqual(calls, [[0, []]])
+  assert.deepEqual(pushed, [[song]])
+  const switched = xiaoai.executeTextCommand('QQ daily')
+  account = 'account-b'
+  await switched
+  assert.deepEqual(pushed, [[song]])
+})
+
+test('home and mine share one midnight timer and one foreground listener', () => {
+  let clock = new Date(2026, 11, 16, 23, 59, 59).getTime()
+  const timers = new Map()
+  const appListeners = new Set()
+  let notified = 0
+  const { useRecommendationDay } = load('src/screens/Home/Vertical/recommendationDay.ts', {
+    react: { useSyncExternalStore: (subscribe) => subscribe(() => { notified++ }) },
+    'react-native': { AppState: { addEventListener(_event, listener) {
+      appListeners.add(listener)
+      return { remove: () => appListeners.delete(listener) }
+    } } },
+    '@/core/dailyRecommendation': { getRecommendationDayKey: (date = new Date(clock)) => date.toDateString() },
+  }, {
+    Date: class extends Date {
+      constructor(...args) { super(...(args.length ? args : [clock])) }
+    },
+    setTimeout(fn, wait) { timers.set(fn, wait); return fn },
+    clearTimeout(fn) { timers.delete(fn) },
+  })
+  const stopHome = useRecommendationDay()
+  const stopMine = useRecommendationDay()
+  assert.equal(appListeners.size, 1)
+  assert.deepEqual([...timers.values()], [1000])
+  const first = [...timers.keys()][0]
+  clock += 1000
+  first()
+  assert.equal(notified, 2)
+  for (const listener of appListeners) listener('active')
+  assert.equal(notified, 2)
+  assert.equal(timers.size, 1)
+  stopHome()
+  assert.equal(timers.size, 1)
+  stopMine()
+  assert.equal(appListeners.size, 0)
+  assert.equal(timers.size, 0)
+})
+
+test('legacy QQ voice daily reaches the official HTML and Guess alternatives after empty shared candidates', async () => {
+  const events = []
+  let useHtml = true
+  let version = 1
+  const sdk = load('src/utils/musicSdk/tx/dailyRec.js', {
+    '../../request': { httpFetch(url) {
+      events.push(new URL(url).pathname)
+      return { promise: Promise.resolve({ body: useHtml ? '<a data-rid="123456">今日私享</a>' : '' }) }
+    } },
+    '@/store/setting/state': { setting: { 'common.tx_cookie': 'uin=123; skey=fake' } },
+    '../../index': {}, '@/utils/musicSdk/utils': {}, './qqCookie': parse,
+    './qqSessionAccess': {
+      captureQQSession: () => ({ accountVersion: version }),
+      isCurrentQQAccount: snapshot => snapshot.accountVersion === version,
+    },
+    './songList': { getListDetail: async id => { events.push(id); return standardDailyList } },
+    './utils/crypto': {},
+    './login': { parseQQCookieCredential: parse.parseQQCookieCredential },
+    '@/utils/log': { txLog: { warn() {} } },
+  }).default
+  sdk.composeDailyRecommend = async () => { events.push('guess'); return { list: [song] } }
+  const shared = async () => []
+  assert.equal((await sdk.getDailyRecommend(0, shared)).list[0], song)
+  assert.deepEqual(events.splice(0), ['/node/musicmac/v6/index.html', '123456'])
+  useHtml = false
+  assert.equal((await sdk.getDailyRecommend(0, shared)).list[0], song)
+  assert.deepEqual(events.splice(0), ['/node/musicmac/v6/index.html', 'guess'])
+  const discovery = deferred()
+  const switched = sdk.getDailyRecommend(0, () => discovery.promise)
+  version++
+  discovery.resolve([])
+  await assert.rejects(switched)
+  assert.deepEqual(events, [])
+})
+
+test('a prior KG fallback failure cannot expire or retry using the new account', async () => {
+  const response = deferred()
+  const requests = []
+  const expired = []
+  const setting = { 'common.kg_cookie': 'userid=1; token=fake-one' }
+  const sdk = load('src/utils/musicSdk/kg/dailyRec.js', {
+    '../../request': { httpFetch: (_url, options) => {
+      requests.push(options.headers.Cookie)
+      return { promise: response.promise }
+    } },
+    'react-native-quick-md5': { stringMd5: value => value },
+    '../../index': {},
+    './quality_detail': {},
+    './utils/shared': {
+      getDeviceInfo: () => ({ mid: '-', dfid: '-' }),
+      buildHeaders: () => ({}),
+      signAndroidParams: () => 'mock',
+    },
+    '@/store/setting/state': { setting },
+    '@/utils/hooks/useCookieGuard': { markCookieExpired: (...args) => expired.push(args) },
+  }).default
+  const pending = sdk.getEverydayRecommend()
+  setting['common.kg_cookie'] = 'userid=2; token=fake-two'
+  response.resolve({ body: { status: 0, error_code: 1000 } })
+  await assert.rejects(pending)
+  assert.deepEqual(requests, ['userid=1; token=fake-one'])
+  assert.deepEqual(expired, [])
 })

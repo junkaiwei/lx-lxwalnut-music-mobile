@@ -9,7 +9,6 @@ import {
   type MutableRefObject,
 } from 'react'
 import {
-  AppState,
   FlatList,
   RefreshControl,
   StyleSheet,
@@ -57,6 +56,7 @@ import SlideInFromRight from '@/components/common/SlideInFromRight'
 import { useBottomPlayerSafePadding } from '@/hooks/useBottomPlayerSafePadding'
 import StylizedRecModal from './StylizedRecModal'
 import RoamModal from './RoamModal'
+import { useRecommendationDay } from './recommendationDay'
 import { loadStylizedSelection, stylizedLabelOf, type StylizedSelection } from './stylizedRec'
 import { roamLabelOf, type RoamSelection } from './roamRec'
 import {
@@ -74,7 +74,6 @@ import {
   hasContent,
   invalidate,
   loadForFirstFrame,
-  qqDailyCard,
   saveFeed,
   visibleFeedSources,
   type AlbumCard,
@@ -307,20 +306,27 @@ const HomePage = ({ onOpenBoards, onOpenAlbum, onOpenArtist, onOpenMv }: Props) 
   // Account-sensitive personalized data must never render under a different login.
   const rawFeedLoginMark = currentLoginMark(rawFeed.source)
   const qqDaily = useSyncExternalStore(subscribeQQDailyCandidates, getQQDailyCandidatesSnapshot)
+  const today = useRecommendationDay()
   const feed = useMemo(() => {
     if ((rawFeed.loginMark ?? '') !== rawFeedLoginMark) return emptyFeed(rawFeed.source)
-    if (rawFeed.source !== 'tx') return rawFeed
-    const featureCards = rawFeed.featureCards.filter((card) => !card.qqDaily)
-    if (qqDaily?.playlistIds.length) featureCards.unshift(qqDailyCard())
-    return { ...rawFeed, featureCards }
-  }, [rawFeed, rawFeedLoginMark, qqDaily])
+    if (rawFeed.source !== 'tx') {
+      return rawFeed.dailyDay && rawFeed.dailyDay !== today
+        ? { ...rawFeed, featureCards: rawFeed.featureCards.filter((card) => card.label !== '每日推荐') }
+        : rawFeed
+    }
+    if (!qqDaily?.playlistIds.length) return rawFeed
+    const card: FeatureCard = {
+      id: 'tx:每日推荐', label: '每日推荐', songs: [], cover: '',
+      background: FEATURE_CARD_BG.daily, qqDaily: true,
+    }
+    return { ...rawFeed, featureCards: [card, ...rawFeed.featureCards] }
+  }, [rawFeed, rawFeedLoginMark, qqDaily, today])
   const [busy, setBusy] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
   const [loadFailed, setLoadFailed] = useState(false)
   const [refreshRequest, setRefreshRequest] = useState<{ source: FeedSource; loginMark: string }>()
   const handledRefreshRef = useRef<typeof refreshRequest>(undefined)
   const qqDailyRequestRef = useRef(0)
-  const [today, setToday] = useState(getRecommendationDayKey)
 
   const feedRef = useRef(feed)
   feedRef.current = feed
@@ -399,18 +405,7 @@ const HomePage = ({ onOpenBoards, onOpenAlbum, onOpenArtist, onOpenMv }: Props) 
   const loginMark = currentLoginMark(source)
   const activeHomeRef = useRef({ source, loginMark })
   activeHomeRef.current = { source, loginMark }
-  useEffect(() => {
-    const refreshDay = () => setToday(getRecommendationDayKey())
-    const state = AppState.addEventListener('change', (next) => {
-      if (next === 'active') refreshDay()
-    })
-    const timer = setInterval(refreshDay, 60_000)
-    return () => {
-      qqDailyRequestRef.current += 1
-      state.remove()
-      clearInterval(timer)
-    }
-  }, [])
+  useEffect(() => () => { qqDailyRequestRef.current += 1 }, [])
 
   const setSource = useCallback((id: FeedSource) => {
     updateSetting({ 'common.homeFeedSource': id })
@@ -768,12 +763,13 @@ const HomePage = ({ onOpenBoards, onOpenAlbum, onOpenArtist, onOpenMv }: Props) 
       if (!getQQDailyCandidatesSnapshot()?.playlistIds.length) return
       const request = ++qqDailyRequestRef.current
       const initial = activeHomeRef.current
+      const day = getRecommendationDayKey()
       const listId = homeCardListId('tx', card.id)
       const isCurrent = () =>
         request === qqDailyRequestRef.current &&
         activeHomeRef.current.source === 'tx' &&
         activeHomeRef.current.loginMark === initial.loginMark &&
-        currentLoginMark('tx') === initial.loginMark
+        currentLoginMark('tx') === initial.loginMark && getRecommendationDayKey() === day
       if (!play) openCardDetail(listId, { title: card.label, subtitle: '', songs: [] }, scrollInfo)
       try {
         const { songs } = await getDailyRecommendation('tx')
