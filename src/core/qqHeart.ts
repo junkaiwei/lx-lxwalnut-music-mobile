@@ -99,7 +99,6 @@ const flush = async (heart: PendingHeart) => {
     if (favorites) publishPlaylistTrackChanges({
       source: 'tx', listId: favorites.id, likes: true, ...(like ? { added: [music] } : { removed: [music] }),
     })
-    toast(global.i18n.t(like ? 'like_success' : 'unlike_success'))
     removed = heart.ownFavorites && !like
   } catch (error: any) {
     if (isCurrentPlaylistAccount(account))
