@@ -400,11 +400,11 @@ export default memo(
     })
     useEffect(() => {
       if (!mineActive || source === 'local') return
-      const hostId = commonState.componentIds.find(({ name }) => name === COMPONENT_IDS.home)?.id
+      let hostId = commonState.componentIds.find(({ name }) => name === COMPONENT_IDS.home)?.id
       const account = capturePlaylistAccount(source)
-      if (!hostId || !account.cookie) return
+      if (!account.cookie) return
       const directory = createPlaylistDirectoryRefresh(
-        commonState.componentIds[commonState.componentIds.length - 1]?.id === hostId,
+        !!hostId && commonState.componentIds[commonState.componentIds.length - 1]?.id === hostId,
         async () => {
           if (!commitPlaylistWrite(account)) return
           try {
@@ -419,12 +419,22 @@ export default memo(
           directory.markChanged()
         }
       }
+      // On cold mount, Home can register its native ID after this child effect.
+      const onComponentIdsUpdated = () => {
+        const ids = commonState.componentIds
+        hostId = ids.find(({ name }) => name === COMPONENT_IDS.home)?.id
+        if (!hostId) return
+        global.state_event.off('componentIdsUpdated', onComponentIdsUpdated)
+        directory.setVisible(ids[ids.length - 1]?.id === hostId)
+      }
+      if (!hostId) global.state_event.on('componentIdsUpdated', onComponentIdsUpdated)
       const navigation = Navigation.events().registerComponentDidAppearListener(({ componentId }) => {
         directory.setVisible(componentId === hostId)
       })
       global.app_event.on('playlist_tracks_committed', onWrite)
       return () => {
         directory.dispose()
+        global.state_event.off('componentIdsUpdated', onComponentIdsUpdated)
         navigation.remove()
         global.app_event.off('playlist_tracks_committed', onWrite)
       }
