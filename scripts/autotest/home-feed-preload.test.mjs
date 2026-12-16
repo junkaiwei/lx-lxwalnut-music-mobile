@@ -19,14 +19,16 @@ const daily = (platform) => platform === 'tx'
   ? { playlistIds: ['987654'], songs: [] }
   : { playlistIds: [], songs: [song(platform)] }
 
-function createHarness(loadDaily = async (platform) => daily(platform)) {
+function createHarness(loadDaily = async (platform) => daily(platform), kgFallback = async () => []) {
   const calls = []
+  const kgFallbacks = []
   const builds = []
   const listeners = []
   const disk = new Map()
   const settings = { 'common.tx_cookie': 'A', 'common.wy_cookie': 'B', 'common.kg_cookie': 'C' }
   const marks = { tx: 'tx-A', wy: 'wy-B', kg: 'kg-C' }
   let day = '2026-12-15'
+  let candidates
   const fallbacks = async () => ({ list: [] })
   const sdk = Object.fromEntries(['tx', 'wy', 'kg'].map((source) => [source, {
     homeFeed: { getArtists: fallbacks, getMvs: fallbacks },
@@ -49,13 +51,26 @@ function createHarness(loadDaily = async (platform) => daily(platform)) {
       getGuessRecommend: fallbacks, getRecommendNewsong: fallbacks,
       getRadarRecommend: fallbacks, getHomeRecommendSongs: fallbacks,
     } },
-    '@/utils/musicSdk/kg/dailyRec': { default: { getNewSongs: fallbacks } },
+    '@/utils/musicSdk/kg/dailyRec': { default: {
+      getNewSongs: fallbacks,
+      getEverydayRecommend: async () => { kgFallbacks.push(true); return kgFallback() },
+    } },
     '@/utils/musicSdk/wy/dailyRec': { default: { getSimilarSongs: fallbacks, getRecPlaylists: fallbacks } },
     '@/utils/musicSdk/wy/homeFeed': { default: { getNewAlbums: fallbacks, getNewSongs: fallbacks } },
     '@/core/dailyRecommendation': {
       getRecommendationAccountKey: (source) => marks[source],
       getRecommendationDayKey: () => day,
-      preloadDailyRecommendation: (source, options) => { calls.push([source, !!options?.force]); return loadDaily(source) },
+      getQQDailyCandidatesSnapshot: () =>
+        candidates?.day === day && candidates.mark === marks.tx ? candidates.result : undefined,
+      preloadDailyRecommendation: async (source, options) => {
+        calls.push([source, !!options?.force])
+        const startedDay = day
+        const mark = marks[source]
+        const result = await loadDaily(source)
+        if (source === 'tx' && startedDay === day && mark === marks.tx)
+          candidates = { day, mark, result }
+        return result
+      },
     },
     './boardCovers': { fetchBoardCovers: async () => new Map() },
     './roamRec': { loadRoamSelection: async () => null, randomRoamSelection: () => ({ mode: 'DEFAULT' }) },
@@ -69,7 +84,7 @@ function createHarness(loadDaily = async (platform) => daily(platform)) {
     global: { state_event: { on: (_, listener) => listeners.push(listener) } },
   })
   return {
-    ...exports, calls, builds, disk,
+    ...exports, calls, builds, disk, kgFallbacks,
     setDay: (value) => { day = value },
     setAccount: (platform, account, cookie = account) => {
       marks[platform] = account
@@ -93,8 +108,8 @@ test('cold preload starts the selected platform first, then starts the remaining
   await same
   await yieldTurn()
   assert.deepEqual(h.calls, [['tx', false], ['wy', false]])
-  assert.equal(h.cachedFeed('tx').featureCards[0].qqDaily, true)
-  assert.equal(h.cachedFeed('tx').featureCards[0].songs.length, 0)
+  assert.equal(h.cachedFeed('tx').featureCards.length, 0)
+  assert.equal(h.hasContent(h.cachedFeed('tx')), true)
   wy.resolve(daily('wy'))
   await yieldTurn()
   assert.ok(h.calls.some(([p]) => p === 'kg'))
@@ -117,13 +132,15 @@ test('next day replaces or removes just the daily card without refetching the re
   let gone = false
   const h = createHarness(async () => gone ? { playlistIds: [], songs: [] } : daily('tx'))
   const first = await h.fetchFeed('tx')
-  assert.equal(first.featureCards[0].qqDaily, true)
+  assert.equal(first.featureCards.length, 0)
+  assert.equal(h.hasContent(first), true)
   const builds = h.builds.length
   gone = true
   h.setDay('2026-12-16')
   const fresh = await h.fetchFeed('tx')
   assert.equal(fresh.featureCards.length, 0)
   assert.equal(h.cachedFeed('tx').featureCards.length, 0)
+  assert.equal(h.hasContent(fresh), false)
   assert.equal(h.builds.length, builds)
   assert.deepEqual(h.calls, [['tx', false], ['tx', false]])
 })
@@ -159,4 +176,34 @@ test('a disk snapshot cannot hydrate another account', async () => {
   await h.fetchFeed('tx')
   h.setAccount('tx', 'different')
   assert.equal((await h.loadForFirstFrame('tx'))?.loginMark, undefined)
+})
+
+test('new-day home load does not join yesterdays flight or let its late result replace the snapshot', async () => {
+  const yesterday = deferred()
+  const today = deferred()
+  let loads = 0
+  const h = createHarness(() => (++loads === 1 ? yesterday.promise : today.promise))
+  const old = h.fetchFeed('tx')
+  h.setDay('2026-12-16')
+  const current = h.fetchFeed('tx')
+  assert.notEqual(old, current)
+  assert.equal(h.fetchFeed('tx'), current)
+  today.resolve(daily('tx'))
+  assert.equal((await current).dailyDay, '2026-12-16')
+  yesterday.resolve(daily('tx'))
+  await old
+  assert.deepEqual(h.calls, [['tx', false], ['tx', false]])
+  assert.equal(h.cachedFeed('tx').dailyDay, '2026-12-16')
+})
+
+test('KG home daily uses the upstream short-list fallback without changing the primary songs row', async () => {
+  const primary = Array.from({ length: 4 }, (_, i) => song('primary-' + i))
+  const h = createHarness(async () => ({ playlistIds: [], songs: primary }), async () => [song('fallback')])
+  const feed = await h.fetchFeed('kg')
+  assert.deepEqual(Array.from(feed.featureCards[0].songs, item => item.id), ['fallback'])
+  assert.deepEqual(Array.from(feed.kugouRecommendSongs, item => item.id), primary.map(item => item.id))
+  assert.equal(h.kgFallbacks.length, 1)
+  const five = createHarness(async () => ({ playlistIds: [], songs: [...primary, song('fifth')] }))
+  assert.equal((await five.fetchFeed('kg')).featureCards[0].songs.length, 5)
+  assert.equal(five.kgFallbacks.length, 0)
 })

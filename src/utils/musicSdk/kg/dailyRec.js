@@ -175,6 +175,7 @@ export default {
   async getEverydayRecommend(retryNum = 0) {
     if (retryNum > 2) return Promise.reject(new Error('try max num'))
 
+    const cookie = settingState.setting['common.kg_cookie']
     try {
       const device = getDeviceInfo()
 
@@ -201,14 +202,13 @@ export default {
           dfid: device.dfid,
           mid: device.mid,
           clienttime: String(clienttime),
-          Cookie: settingState.setting['common.kg_cookie'] || `mid=${device.mid}`,
+          Cookie: cookie || `mid=${device.mid}`,
         },
         params: { ...paramsMap, signature: sig },
       }).promise
 
       if (body?.status !== 1 && body?.error_code !== 0) {
-        const cookie = settingState.setting['common.kg_cookie']
-        if (cookie)
+        if (cookie && cookie === settingState.setting['common.kg_cookie'])
           markCookieExpired('kg', stringMd5(cookie), '酷狗 Cookie 已过期或未设置，请前往设置更新')
         throw new Error(`API错误: ${body?.error_code} ${body?.error || ''}`)
       }
@@ -217,7 +217,8 @@ export default {
 
       return transformSongList(songs)
     } catch (e) {
-      if (retryNum < 2) return this.getEverydayRecommend(retryNum + 1)
+      if (retryNum < 2 && cookie === settingState.setting['common.kg_cookie'])
+        return this.getEverydayRecommend(retryNum + 1)
       throw e
     }
   },

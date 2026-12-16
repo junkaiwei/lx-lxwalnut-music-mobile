@@ -3,7 +3,6 @@ import { refreshPlatformLibrary } from '@/core/platformPlaylists'
 import { memo, useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import {
   Animated as RNAnimated,
-  AppState,
   FlatList,
   Modal,
   RefreshControl,
@@ -55,6 +54,7 @@ import {
   subscribeQQDailyCandidates,
 } from '@/core/dailyRecommendation'
 import { recPlaylistNames, recSongsCache, saveSongsAsPlaylist } from '@/core/recPlaylist'
+import { useRecommendationDay } from './recommendationDay'
 
 import WyCookie from '@/screens/Home/Views/Setting/settings/Basic/WyCookie'
 import TxCookie from '@/screens/Home/Views/Setting/settings/Basic/TxCookie'
@@ -228,26 +228,10 @@ export default memo(
     const wyCookie = useSettingValue('common.wy_cookie')
     const txCookie = useSettingValue('common.tx_cookie')
     const kgCookie = useSettingValue('common.kg_cookie')
-    const [day, setDay] = useState(getRecommendationDayKey)
+    const day = useRecommendationDay()
     const qqAccountKey = getRecommendationSessionKey('tx')
     const qqDaily = useSyncExternalStore(subscribeQQDailyCandidates, getQQDailyCandidatesSnapshot)
     const qqDailyVisible = !!qqDaily?.playlistIds.length
-
-    useEffect(() => {
-      if (source !== 'tx') return
-      const updateDay = () => setDay(getRecommendationDayKey())
-      updateDay()
-      const nextDay = new Date()
-      nextDay.setHours(24, 0, 0, 0)
-      const timer = setTimeout(updateDay, nextDay.getTime() - Date.now())
-      const listener = AppState.addEventListener('change', (state) => {
-        if (state === 'active') updateDay()
-      })
-      return () => {
-        clearTimeout(timer)
-        listener.remove()
-      }
-    }, [source, day])
 
     useEffect(() => {
       if (source !== 'tx' || !qqAccountKey) return

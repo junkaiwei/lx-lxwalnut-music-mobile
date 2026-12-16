@@ -7,7 +7,6 @@ import { stringMd5 } from 'react-native-quick-md5'
 import { signAndroidParams, getRecommendationDeviceInfo, buildHeaders, SIGN_SALT } from './utils/shared'
 import topCard, { transformSongList } from './topCard'
 import { log } from '@/utils/log'
-import settingState from '@/store/setting/state'
 
 const BROWSER_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
@@ -47,7 +46,7 @@ const kugouRecommend = async (path, { dataMap = {}, extraParams = {}, platform, 
     dfid: paramsMap.dfid,
     mid: paramsMap.mid,
     clienttime: paramsMap.clienttime,
-    Cookie: settingState.setting['common.kg_cookie'] || `mid=${paramsMap.mid}`,
+    Cookie: `mid=${paramsMap.mid}`,
   }
   if (router) headers['x-router'] = router
   const { body: resp, statusCode } = await httpFetch(
