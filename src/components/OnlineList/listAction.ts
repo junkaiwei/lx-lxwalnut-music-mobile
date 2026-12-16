@@ -30,8 +30,7 @@ import { weapi } from '@/utils/musicSdk/wy/utils/crypto.js'
 import { navigations } from '@/navigation'
 
 import wyApi from '@/utils/musicSdk/wy/user'
-import txApi from '@/utils/musicSdk/tx/user'
-import { getQQLikedSongKey, normalizeQQSongId, rememberQQTrackId, resolveQQTrack } from '@/utils/musicSdk/tx/qqTrackIdentity'
+export { handleTxLikeMusic } from '@/core/qqHeart'
 import { log } from '@/utils/log'
 import { addSongToPlaylist, removeSongsFromPlaylist } from '@/utils/musicSdk/kg/utils/api'
 
@@ -438,50 +437,6 @@ export const handleLikeMusic = async (musicInfo: LX.Music.MusicInfoOnline, listI
         )
         if (favorites) publishPlaylistTrackChanges({
           source: 'wy', listId: String(favorites.id), ...(like ? { added: [musicInfo] } : { removed: [musicInfo] }),
-        })
-        toast(global.i18n.t(like ? 'like_success' : 'unlike_success'))
-        return unlike
-      }
-    } catch (error: any) {
-      if (isCurrentPlaylistAccount(account))
-        toast(global.i18n.t('op_failed_with_message', { message: error.message }))
-    }
-  })
-}
-
-export const handleTxLikeMusic = async (musicInfo: LX.Music.MusicInfoOnline, listId?: string) => {
-  const cookie = settingState.setting['common.tx_cookie']
-  if (!cookie) {
-    toast(global.i18n.t('tx_cookie_required'))
-    return
-  }
-  if (musicInfo.source !== 'tx') {
-    toast(global.i18n.t('tx_source_only'))
-    return
-  }
-
-  const track = resolveQQTrack(musicInfo)
-  const account = capturePlaylistAccount('tx')
-  return withPendingHeart(account, musicInfo, async () => {
-    try {
-      const unlike = isOwnFavoriteList(account, listId)
-      if (!unlike && !arePlatformLikesReady(account) && !(await ensurePlatformLikes(account))) return
-      if (!isCurrentPlaylistAccount(account)) return
-      const likeKey = getQQLikedSongKey(musicInfo) || normalizeQQSongId(
-        track.songMid && await txApi.getSongIdByMid(track.songMid)
-      )
-      if (!isCurrentPlaylistAccount(account)) return
-      if (!likeKey) throw new Error('无法确认这首歌的 QQ 音乐 ID')
-      const like = !unlike && !userState.tx_liked_song_ids.has(likeKey)
-      await txApi.likeSong(likeKey, like)
-      if (
-        commitPlatformLikeWrite(account, [likeKey], like, () => {
-          rememberQQTrackId(track.songMid, likeKey)
-        })
-      ) {
-        const favorites = userState.tx_subscribed_playlists.find((p) => !p.isCollected && Number(p.dirid) === 201)
-        if (favorites) publishPlaylistTrackChanges({
-          source: 'tx', listId: favorites.id, ...(like ? { added: [musicInfo] } : { removed: [musicInfo] }),
         })
         toast(global.i18n.t(like ? 'like_success' : 'unlike_success'))
         return unlike
