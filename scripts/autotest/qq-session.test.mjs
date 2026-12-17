@@ -9,6 +9,7 @@ import ts from 'typescript'
 const require = createRequire(import.meta.url)
 const {
   fingerprintQQMusicKey,
+  qqDiagnosticHeaders,
   mergeQQCookie,
   normalizeQQCookie,
   parseQQCookieCredential,
@@ -30,6 +31,20 @@ test('QQ diagnostic fingerprints contain no raw MusicKey and tolerate malformed 
   assert.equal(fingerprintQQMusicKey(''), '-')
   assert.equal(fingerprintQQMusicKey('\ud800'), '-')
 })
+test('QQ diagnostic marker contains only safe fields and fingerprints, not rest of body', () => {
+  const input = {
+    comm: { ct: 24, cv: 0, tmeLoginType: 2, uin: 900123, authst: 'fake-old', other: 'private-comm' },
+    req_0: { module: 'QQConnectLogin.LoginServer', method: 'QQLogin', param: { musickey: 'fake-new', refresh_token: 'secret-token' } },
+  }
+  const headers = qqDiagnosticHeaders(JSON.stringify(input))
+  const marker = headers['X-Lxx-Qq-Wire-Diagnostic']
+  assert.match(marker, /^\d+\|QQConnectLogin\.LoginServer\|QQLogin\|[0-9a-f]{12}\|[0-9a-f]{12}\|24\|0\|2\|number$/)
+  assert.ok(marker.includes(expectedKeyId('fake-old')))
+  assert.ok(marker.includes(expectedKeyId('fake-new')))
+  assert.doesNotMatch(marker, /900123|private-comm|secret-token|fake-old|fake-new/)
+  assert.deepEqual(qqDiagnosticHeaders('bad JSON'), {})
+})
+
 const payload = (id = '12345', key = 'fake-old', created = NOW - QQ_RENEW_AGE) =>
   `uin=${id}; qm_keyst=${key}; psrf_qqopenid=fake-open; psrf_qqaccess_token=fake-access; psrf_qqrefresh_token=fake-refresh; psrf_musickey_createtime=${created / 1000}`
 const pause = () => {
@@ -875,6 +890,7 @@ test('web auth transport rejects redirects and does not log server or network se
   let requested
   let statusCode = 302
   const { postQQAuth } = load('src/utils/musicSdk/tx/qqAuthRequest.ts', {
+    './qqCookie': txCookieModule,
     'rn-fetch-blob': {
       config: (options) => ({
         fetch: async (...args) => {

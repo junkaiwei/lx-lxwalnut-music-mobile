@@ -83,6 +83,7 @@ public class MainApplication extends NavigationApplication {
 
   @Override
   public void onCreate() {
+    QqWireTrace.install(this);
     super.onCreate();
     MusicService.setPlaybackStoppedListener(() -> MusicWidgetProvider.resetPlaybackState(this));
     // Recover stale RemoteViews if the previous process was killed without service teardown.

@@ -1,4 +1,5 @@
 import RNFetchBlob from 'rn-fetch-blob'
+import { qqDiagnosticHeaders } from './qqCookie'
 
 const QQ_AUTH_URL = 'https://u.y.qq.com/cgi-bin/musicu.fcg'
 
@@ -13,6 +14,7 @@ export const postQQAuth = async (cookie: string, payload: string, query = '') =>
         Cookie: cookie,
         Origin: 'https://y.qq.com',
         Referer: 'https://y.qq.com/',
+        ...qqDiagnosticHeaders(payload),
       },
       payload
     )

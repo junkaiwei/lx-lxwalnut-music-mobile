@@ -14,6 +14,7 @@ import {
   fingerprintQQMusicKey,
   getQQCookieValue as getCookieValue,
   normalizeQQAccountId,
+  qqDiagnosticHeaders,
   QQAuthenticationError,
   readQQCookie,
 } from './qqCookie'
@@ -613,6 +614,7 @@ export default {
               'User-Agent': 'QQMusic 14090508(android 12)',
               Referer: 'https://y.qq.com/',
               Cookie: cookie,
+              ...qqDiagnosticHeaders(signedPayload),
             },
             body: signedPayload,
           }).promise

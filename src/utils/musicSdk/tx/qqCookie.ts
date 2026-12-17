@@ -95,6 +95,37 @@ export const readQQCookie = (raw: string) => {
 export const fingerprintQQMusicKey = (key: string) =>
   /^[!-~]+$/.test(key) ? forge.md.sha256.create().update(key).digest().toHex().slice(0, 12) : '-'
 
+let qqDiagnosticSequence = 0
+
+// Internal marker for the native probe. The network interceptor strips it before transmission.
+export const qqDiagnosticHeaders = (body: unknown): Record<string, string> => {
+  try {
+    const payload = typeof body === 'string' ? JSON.parse(body) : body
+    const { req_0: call, comm } = payload as {
+      req_0?: { module?: string; method?: string; param?: { musickey?: string } }
+      comm?: { authst?: string; ct?: number; cv?: number; tmeLoginType?: number; uin?: unknown }
+    }
+    if (!call?.module?.match(/^[A-Za-z0-9.]{1,70}$/) || !call.method?.match(/^[A-Za-z0-9_]{1,45}$/)) return {}
+    const number = (value?: number) => Number.isInteger(value) && value! >= 0 && value! <= 9999999999 ? value : '-'
+    const uinType = typeof comm?.uin
+    return {
+      'X-Lxx-Qq-Wire-Diagnostic': [
+        ++qqDiagnosticSequence,
+        call.module,
+        call.method,
+        fingerprintQQMusicKey(typeof comm?.authst === 'string' ? comm.authst : ''),
+        fingerprintQQMusicKey(typeof call.param?.musickey === 'string' ? call.param.musickey : ''),
+        number(comm?.ct),
+        number(comm?.cv),
+        number(comm?.tmeLoginType),
+        uinType === 'number' || uinType === 'string' ? uinType : 'none',
+      ].join('|'),
+    }
+  } catch {
+    return {}
+  }
+}
+
 export const parseQQCookieCredential = (cookie: string) => {
   const credential = readQQCookie(cookie)
   return credential.musicid && credential.musickey ? credential : null
