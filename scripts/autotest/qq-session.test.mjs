@@ -231,14 +231,29 @@ test('QQ preserves a structurally valid newly returned key on a temporary valida
   assert.equal(q.statuses.at(-1)[1], 'error')
 })
 
-test('fresh credential checks, expiry metadata and 24h fallback', async () => {
+test('web startup renews at 48h without expiry or 24h before the known deadline', async () => {
   const fresh = payload('12345', 'fake-old', NOW)
   const q = harness({ original: fresh })
   await q.run('startup')
   await q.run('foreground')
   await q.run('hourly')
   assert.equal(q.calls.length, 0)
-  assert.equal(qqRenewalDue(fresh + '; psrf_access_token_expiresAt=1', NOW), false)
+  const hour = 3600000
+  const day = 24 * hour
+  const withExpiry = fresh + '; psrf_musickey_expiresAt=' + (NOW + 3 * day) / 1000
+  assert.equal(qqRenewalDue(fresh + '; psrf_access_token_expiresAt=1', NOW + day), false)
+  assert.equal(qqRenewalDue(fresh, NOW + 2 * day - 1), false)
+  assert.equal(qqRenewalDue(fresh, NOW + 2 * day), true)
+  assert.equal(qqRenewalDue(withExpiry, NOW + 2 * day - 1), false)
+  assert.equal(qqRenewalDue(withExpiry, NOW + 2 * day), true)
+  assert.equal(qqRenewalDue(fresh + '; keyExpiresIn=259200', NOW + 2 * day), true)
+  const native = `uin=12345; qm_keyst=fake-old; refresh_key=fake-refresh; psrf_musickey_createtime=${NOW / 1000}`
+  assert.equal(qqRenewalDue(native, NOW + day - 1), false)
+  assert.equal(qqRenewalDue(native, NOW + day), true)
+  const startup = harness({ original: withExpiry })
+  startup.advance(2 * day)
+  assert.equal((await startup.run('startup')).rotated, true)
+  assert.equal(startup.calls.length, 1)
   assert.equal(qqRenewalDue(fresh + '; key_expires_in=7200', NOW + 5760000), true)
   assert.equal(qqRenewalDue(fresh + '; keyExpiresIn=7200', NOW + 5759999), false)
   assert.equal(qqRenewalDue(fresh + '; psrf_musickey_expiresAt=1700007200', NOW + 3599999), false)
@@ -286,7 +301,7 @@ for (const [name, replacements] of [
       assert.equal(q.writes.length, 0)
       assert.deepEqual(
         q.statuses.map(([, status]) => status),
-        ['checking']
+        []
       )
       assert.equal(q.get(), replacements.at(-1))
     })
@@ -312,6 +327,32 @@ test('temporary errors preserve cookie and pending retry returns after 30 minute
   q.advance(1)
   await q.run('foreground')
   assert.equal(q.calls.length, 2)
+})
+
+test('web automatic renewal rechecks the old music key only after a business rejection', async () => {
+  for (const [result, verification, expected] of [
+    ['unknown', 'valid', []],
+    ['rejected', 'valid', ['valid']],
+    ['rejected', 'expired', ['expired']],
+    ['rejected', 'error', []],
+  ]) {
+    const calls = []
+    const q = harness({
+      verify: async (cookie, mode) => {
+        calls.push([cookie, mode])
+        if (verification === 'expired') throw new QQAuthenticationError()
+        if (verification === 'error') throw new Error('temporary network error')
+        return { name: 'test' }
+      },
+      renew: async () => ({ result }),
+    })
+    const original = q.get()
+    await q.run('startup')
+    assert.equal(q.calls.length, 1)
+    assert.deepEqual(calls, result === 'rejected' ? [[original, 'renewed-key']] : [])
+    assert.deepEqual(q.statuses.map(([, status]) => status), expected)
+    assert.equal(q.writes.length, 0)
+  }
 })
 
 test('only an authenticated rejection and an unusable renewal can mark QQ expired', async () => {
@@ -594,6 +635,8 @@ test('business rejection from an old A request cannot affect the new A session',
 
 test('web renewal uses the verified QQ request format and merges sparse or 72-hour credentials', async () => {
   let responseCode = 0
+  let innerCode = 0
+  let statusCode = 200
   let expiryFields = {}
   let bodySent = ''
   const logs = []
@@ -608,11 +651,11 @@ test('web renewal uses the verified QQ request format and merges sparse or 72-ho
       postQQAuth: async (_cookie, wire) => {
         bodySent = wire
         return {
-          statusCode: 200,
+          statusCode,
           body: {
             code: responseCode,
             req_0: {
-              code: 0,
+              code: innerCode,
               data: {
                 musickey: 'fake-new',
                 musickeyCreateTime: NOW / 1000,
@@ -669,8 +712,16 @@ test('web renewal uses the verified QQ request format and merges sparse or 72-ho
   assert.equal(renewed.get('key_expires_in'), '')
   assert.equal(qqRenewalDue(snakeCase.cookie, NOW + 258000 * 1000), true)
   assert.ok(!logs.join('\n').includes('fake-new'))
-  responseCode = 1000
+  responseCode = 2001
   assert.equal((await requestQQCredentialRenewal(original)).result, 'rejected')
+  responseCode = 0
+  innerCode = 80105
+  assert.equal((await requestQQCredentialRenewal(original)).result, 'rejected')
+  innerCode = undefined
+  assert.equal((await requestQQCredentialRenewal(original)).result, 'unknown')
+  statusCode = 503
+  responseCode = 2001
+  assert.equal((await requestQQCredentialRenewal(original)).result, 'unknown')
 })
 
 test('QQ web renewal rejects a mismatched account, malformed key, or changed OpenID', async () => {
@@ -984,7 +1035,7 @@ test('signed QQ recommendations use login_type, not the separate web type', asyn
   )
 })
 
-test('simultaneous foreground no-op never skips startup validation; early failed renewal is retried', async () => {
+test('web background checks skip fresh keys but authentication rejection can still trigger renewal', async () => {
   const fresh = payload('12345', 'fake-old', NOW)
   let checks = 0
   const q = harness({
@@ -996,6 +1047,9 @@ test('simultaneous foreground no-op never skips startup validation; early failed
     renew: async () => ({ result: 'unknown' }),
   })
   await Promise.all([q.run('foreground'), q.run('startup')])
+  assert.equal(checks, 0)
+  assert.equal(q.calls.length, 0)
+  await q.run('authFailure')
   assert.equal(checks, 1)
   assert.equal(q.calls.length, 1)
   q.advance(QQ_RETRY_BACKOFF)

@@ -370,7 +370,7 @@ export const requestQQCredentialRenewal = async (cookie: string): Promise<QQRene
     const requestBody = JSON.stringify(payload).replace(/"(uin|musicid)":0/g, (_, field) => `"${field}":${decimalId}`)
     const { statusCode, body } = await postQQAuth(cookie, requestBody)
     if (statusCode === 200 && body?.code === 0) envelope = body.req_0
-    else if (statusCode === 200 && body?.code === 1000) envelope = { code: 1000 }
+    else if (statusCode === 200 && typeof body?.code === 'number') envelope = { code: body.code }
   } else {
     const { device, qimei } = await getQQAuthContext()
     envelope = await qqCgi(
@@ -403,7 +403,8 @@ export const requestQQCredentialRenewal = async (cookie: string): Promise<QQRene
   )
   if (code !== 0 || !nextKey || /[;\u0000-\u001f\u007f]/.test(nextKey) ||
       /^(?:0|null|undefined|false)$/i.test(nextKey)) {
-    return { result: code === 1000 ? 'rejected' : 'unknown' }
+    const rejected = webRefresh ? typeof code === 'number' && code !== 0 : code === 1000
+    return { result: rejected ? 'rejected' : 'unknown' }
   }
   const returnedId = data.str_musicid ?? data.musicid
   if (returnedId != null && (
