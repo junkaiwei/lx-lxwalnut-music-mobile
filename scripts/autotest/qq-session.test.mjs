@@ -231,14 +231,29 @@ test('QQ preserves a structurally valid newly returned key on a temporary valida
   assert.equal(q.statuses.at(-1)[1], 'error')
 })
 
-test('fresh credential checks, expiry metadata and 24h fallback', async () => {
+test('web startup renews at 48h without expiry or 24h before the known deadline', async () => {
   const fresh = payload('12345', 'fake-old', NOW)
   const q = harness({ original: fresh })
   await q.run('startup')
   await q.run('foreground')
   await q.run('hourly')
   assert.equal(q.calls.length, 0)
-  assert.equal(qqRenewalDue(fresh + '; psrf_access_token_expiresAt=1', NOW), false)
+  const hour = 3600000
+  const day = 24 * hour
+  const withExpiry = fresh + '; psrf_musickey_expiresAt=' + (NOW + 3 * day) / 1000
+  assert.equal(qqRenewalDue(fresh + '; psrf_access_token_expiresAt=1', NOW + day), false)
+  assert.equal(qqRenewalDue(fresh, NOW + 2 * day - 1), false)
+  assert.equal(qqRenewalDue(fresh, NOW + 2 * day), true)
+  assert.equal(qqRenewalDue(withExpiry, NOW + 2 * day - 1), false)
+  assert.equal(qqRenewalDue(withExpiry, NOW + 2 * day), true)
+  assert.equal(qqRenewalDue(fresh + '; keyExpiresIn=259200', NOW + 2 * day), true)
+  const native = `uin=12345; qm_keyst=fake-old; refresh_key=fake-refresh; psrf_musickey_createtime=${NOW / 1000}`
+  assert.equal(qqRenewalDue(native, NOW + day - 1), false)
+  assert.equal(qqRenewalDue(native, NOW + day), true)
+  const startup = harness({ original: withExpiry })
+  startup.advance(2 * day)
+  assert.equal((await startup.run('startup')).rotated, true)
+  assert.equal(startup.calls.length, 1)
   assert.equal(qqRenewalDue(fresh + '; key_expires_in=7200', NOW + 5760000), true)
   assert.equal(qqRenewalDue(fresh + '; keyExpiresIn=7200', NOW + 5759999), false)
   assert.equal(qqRenewalDue(fresh + '; psrf_musickey_expiresAt=1700007200', NOW + 3599999), false)
@@ -286,7 +301,7 @@ for (const [name, replacements] of [
       assert.equal(q.writes.length, 0)
       assert.deepEqual(
         q.statuses.map(([, status]) => status),
-        ['checking']
+        []
       )
       assert.equal(q.get(), replacements.at(-1))
     })
@@ -312,6 +327,32 @@ test('temporary errors preserve cookie and pending retry returns after 30 minute
   q.advance(1)
   await q.run('foreground')
   assert.equal(q.calls.length, 2)
+})
+
+test('web automatic renewal rechecks the old music key only after a business rejection', async () => {
+  for (const [result, verification, expected] of [
+    ['unknown', 'valid', []],
+    ['rejected', 'valid', ['valid']],
+    ['rejected', 'expired', ['expired']],
+    ['rejected', 'error', []],
+  ]) {
+    const calls = []
+    const q = harness({
+      verify: async (cookie, mode) => {
+        calls.push([cookie, mode])
+        if (verification === 'expired') throw new QQAuthenticationError()
+        if (verification === 'error') throw new Error('temporary network error')
+        return { name: 'test' }
+      },
+      renew: async () => ({ result }),
+    })
+    const original = q.get()
+    await q.run('startup')
+    assert.equal(q.calls.length, 1)
+    assert.deepEqual(calls, result === 'rejected' ? [[original, 'renewed-key']] : [])
+    assert.deepEqual(q.statuses.map(([, status]) => status), expected)
+    assert.equal(q.writes.length, 0)
+  }
 })
 
 test('only an authenticated rejection and an unusable renewal can mark QQ expired', async () => {
@@ -361,6 +402,97 @@ const load = (path, mocks, globals = {}, extra = '') => {
   )
   return exports
 }
+
+const accountViewFixture = ({ verify, cached, renewal, original = payload('12345', 'fake-old', Date.now()) }) => {
+  const candidate = mergeQQCookie(original, { qm_keyst: 'fake-new' })
+  const setting = { 'common.tx_cookie': original, 'common.tx_cookie_source': 'web' }
+  const effects = []
+  const checks = []
+  const api = load('src/core/platformAccount.ts', {
+    '@/core/platformPlaylistSession': {},
+    '@react-native-async-storage/async-storage': {
+      getItem: async () => cached ? JSON.stringify({ tx: { cookieHash: original, status: 'valid', profile: cached } }) : null,
+      setItem: async () => {},
+    },
+    react: { useState: () => [0, () => {}], useEffect: (effect) => effects.push(effect) },
+    'react-native': {},
+    '@/store/setting/state': { setting },
+    '@/utils/cookie': {},
+    '@/utils/musicSdk/wy/user': {},
+    '@/utils/musicSdk/tx/login': { requestQQCredentialRenewal: renewal ?? (async () => ({ result: 'ok', cookie: candidate })) },
+    '@/utils/musicSdk/tx/qqCookie': txCookieModule,
+    '@/utils/musicSdk/tx/qqSession': { createQQSession },
+    '@/utils/musicSdk/tx/qqSessionAccess': {},
+    '@/store/setting/action': { flushSetting() {} },
+    '@/utils/musicSdk/tx/user': {
+      getUserInfo: async (cookie, mode) => {
+        checks.push([cookie, mode])
+        return verify(cookie, mode)
+      },
+    },
+    '@/utils/musicSdk/kg/user': {},
+    '@/utils/tools': { toMD5: (value) => value },
+    '@/core/common': { updateSetting: (diff) => Object.assign(setting, diff) },
+    '@/utils/log': { devLog() {} },
+  })
+  return {
+    api, candidate, checks, original,
+    show(cookie = setting['common.tx_cookie'], visible = true) {
+      effects.length = 0
+      const view = api.usePlatformAccount('tx', cookie, visible)
+      for (const effect of effects) effect()
+      return view
+    },
+    switchTo(cookie) { setting['common.tx_cookie'] = cookie },
+  }
+}
+
+test('same-account renewal retains the cached QQ profile on transient failure, but switching never shows the old profile', async () => {
+  const cached = { name: 'Test Name', avatar: 'fake-avatar' }
+  const q = accountViewFixture({ cached, verify: async () => { throw new Error('fake timeout') } })
+  assert.equal((await q.api.renewCurrentQQAccount()).rotated, true)
+  const view = q.show()
+  assert.equal(view.status, 'valid')
+  assert.equal(view.profile.name, cached.name)
+  assert.equal(view.profile.avatar, cached.avatar)
+  await new Promise(setImmediate)
+  assert.deepEqual(q.checks, [[q.candidate, 'renewed-key']])
+  q.switchTo(payload('54321', 'other-account', Date.now()))
+  assert.equal(q.show(undefined, false).profile, null)
+})
+
+test('a cached QQ profile does not turn an explicitly rejected session back to valid', async () => {
+  const q = accountViewFixture({
+    cached: { name: 'Old', avatar: 'old-avatar' },
+    verify: async () => { throw new QQAuthenticationError() },
+    renewal: async () => ({ result: 'unknown' }),
+  })
+  await q.api.checkPlatformAccount('tx')
+  assert.equal(q.show(undefined, false).status, 'error')
+})
+
+test('reading a visible missing QQ profile tries once and can retry on the next use', async () => {
+  let unavailable = true
+  const q = accountViewFixture({
+    verify: async () => {
+      if (unavailable) throw new Error('fake timeout')
+      return { name: 'Recovered', avatar: 'fake-avatar' }
+    },
+  })
+  q.show(undefined, false)
+  await new Promise(setImmediate)
+  assert.equal(q.checks.length, 0)
+  q.show()
+  await new Promise(setImmediate)
+  assert.equal(q.checks.length, 1)
+  unavailable = false
+  q.show()
+  await new Promise(setImmediate)
+  assert.equal(q.checks.length, 2)
+  assert.equal(q.show().profile.name, 'Recovered')
+  await new Promise(setImmediate)
+  assert.equal(q.checks.length, 2)
+})
 
 const detailResult = (ids, page = 1, total = ids.length, limit = 30) => ({
   list: ids.map(id => ({ id })), total, page, limit,
@@ -594,6 +726,8 @@ test('business rejection from an old A request cannot affect the new A session',
 
 test('web renewal uses the verified QQ request format and merges sparse or 72-hour credentials', async () => {
   let responseCode = 0
+  let innerCode = 0
+  let statusCode = 200
   let expiryFields = {}
   let bodySent = ''
   const logs = []
@@ -608,11 +742,11 @@ test('web renewal uses the verified QQ request format and merges sparse or 72-ho
       postQQAuth: async (_cookie, wire) => {
         bodySent = wire
         return {
-          statusCode: 200,
+          statusCode,
           body: {
             code: responseCode,
             req_0: {
-              code: 0,
+              code: innerCode,
               data: {
                 musickey: 'fake-new',
                 musickeyCreateTime: NOW / 1000,
@@ -669,8 +803,16 @@ test('web renewal uses the verified QQ request format and merges sparse or 72-ho
   assert.equal(renewed.get('key_expires_in'), '')
   assert.equal(qqRenewalDue(snakeCase.cookie, NOW + 258000 * 1000), true)
   assert.ok(!logs.join('\n').includes('fake-new'))
-  responseCode = 1000
+  responseCode = 2001
   assert.equal((await requestQQCredentialRenewal(original)).result, 'rejected')
+  responseCode = 0
+  innerCode = 80105
+  assert.equal((await requestQQCredentialRenewal(original)).result, 'rejected')
+  innerCode = undefined
+  assert.equal((await requestQQCredentialRenewal(original)).result, 'unknown')
+  statusCode = 503
+  responseCode = 2001
+  assert.equal((await requestQQCredentialRenewal(original)).result, 'unknown')
 })
 
 test('QQ web renewal rejects a mismatched account, malformed key, or changed OpenID', async () => {
@@ -984,7 +1126,7 @@ test('signed QQ recommendations use login_type, not the separate web type', asyn
   )
 })
 
-test('simultaneous foreground no-op never skips startup validation; early failed renewal is retried', async () => {
+test('web background checks skip fresh keys but authentication rejection can still trigger renewal', async () => {
   const fresh = payload('12345', 'fake-old', NOW)
   let checks = 0
   const q = harness({
@@ -996,6 +1138,9 @@ test('simultaneous foreground no-op never skips startup validation; early failed
     renew: async () => ({ result: 'unknown' }),
   })
   await Promise.all([q.run('foreground'), q.run('startup')])
+  assert.equal(checks, 0)
+  assert.equal(q.calls.length, 0)
+  await q.run('authFailure')
   assert.equal(checks, 1)
   assert.equal(q.calls.length, 1)
   q.advance(QQ_RETRY_BACKOFF)
@@ -2029,7 +2174,38 @@ test('foreground cold boot keeps the original QQ preload scope without blocking 
   )
 })
 
-test('opening QQ during cold preload joins pending created, likes and albums, then loads only collected', async () => {
+const mineSource = new URL('../../src/screens/Home/Vertical/MyPage.tsx', import.meta.url)
+const mineAst = ts.createSourceFile('MyPage.tsx', readFileSync(mineSource, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
+const findMineDemand = (node) => {
+  if (ts.isCallExpression(node) && node.expression.getText(mineAst) === 'useOnDemandPlatformPlaylists')
+    return node.getText(mineAst)
+  return ts.forEachChild(node, findMineDemand)
+}
+const mountMineDirectory = (local) => {
+  let previous
+  const { useOnDemandPlatformPlaylists } = load('src/store/user/hook.ts', {
+    '@/core/qqHeart': {},
+    '@/utils/musicSdk/tx/qqTrackIdentity': qqTrackIdentity,
+    react: {
+      useEffect(run, deps) {
+        if (!previous || deps.some((value, i) => value !== previous[i])) {
+          previous = deps
+          run()
+        }
+      },
+    },
+    './state': { __esModule: true, default: local.state },
+    '@/core/platformPlaylistSession': local,
+    '@/core/platformPlaylists': local,
+    '@/store/setting/hook': { useSettingValue() {} },
+    '@/utils/log': { log: { warn() {} } },
+  })
+  const entry = findMineDemand(mineAst)
+  assert.ok(entry, 'MyPage must invoke the real demand hook')
+  return (mineActive) => runInNewContext(entry, { mineActive, source: 'tx', useOnDemandPlatformPlaylists })
+}
+
+test('opening Mine while cold QQ owned preload is pending joins it and loads collected only', async () => {
   const pending = pause()
   const calls = []
   const local = playlistStore(harness(), {
@@ -2041,22 +2217,25 @@ test('opening QQ during cold preload joins pending created, likes and albums, th
     getFavSongs: async () => { calls.push('likes'); return { list: [] } },
     getAllFavAlbums: async () => { calls.push('albums'); return [] },
   })
+  const mine = mountMineDirectory(local)
   local.initPlatformUserData()
+  mine(false)
   await tick()
   assert.deepEqual(calls, ['owned', 'likes', 'albums'])
-  const opened = local.ensurePlatformLibrary('tx')
-  const joined = local.ensurePlatformLibrary('tx')
+  mine(true)
+  mine(true)
   await tick()
   assert.deepEqual(calls, ['owned', 'likes', 'albums', 'collected'])
   assert.deepEqual(Array.from(local.state.tx_subscribed_playlists, (p) => p.id), ['tx__21'])
   pending.resolve([{ id: '10' }])
-  await Promise.all([opened, joined])
-  await local.ensurePlatformLibrary('tx')
+  await tick()
+  mine(true)
+  await tick()
   assert.deepEqual(calls, ['owned', 'likes', 'albums', 'collected'])
   assert.deepEqual(Array.from(local.state.tx_subscribed_playlists, (p) => p.id), ['tx__10', 'tx__21'])
 })
 
-test('Mine retries only each resource without a successful load and explicit refresh still reloads all', async () => {
+test('a later Mine opening refreshes both directories, but only manual refresh reloads all resources', async () => {
   const calls = { owned: 0, collected: 0, likes: 0, albums: 0 }
   const local = playlistStore(harness(), {
     getUserPlaylists: async () => { calls.owned++; return [] },
@@ -2070,12 +2249,22 @@ test('Mine retries only each resource without a successful load and explicit ref
       return []
     },
   })
-  await assert.rejects(local.ensurePlatformLibrary('tx'))
-  await local.ensurePlatformLibrary('tx')
-  await local.ensurePlatformLibrary('tx')
-  assert.deepEqual(calls, { owned: 1, collected: 2, likes: 1, albums: 2 })
+  const mine = mountMineDirectory(local)
+  local.initPlatformUserData()
+  await tick()
+  assert.deepEqual(calls, { owned: 1, collected: 0, likes: 1, albums: 1 })
+  mine(true)
+  await tick()
+  assert.deepEqual(calls, { owned: 2, collected: 1, likes: 1, albums: 1 })
+  mine(true)
+  await tick()
+  assert.deepEqual(calls, { owned: 2, collected: 1, likes: 1, albums: 1 })
+  mine(false)
+  mine(true)
+  await tick()
+  assert.deepEqual(calls, { owned: 3, collected: 2, likes: 1, albums: 1 })
   await local.refreshPlatformLibrary('tx')
-  assert.deepEqual(calls, { owned: 2, collected: 3, likes: 2, albums: 3 })
+  assert.deepEqual(calls, { owned: 4, collected: 3, likes: 2, albums: 2 })
 })
 
 test('a failed or unfinished likes load is not marked ready; the first good read marks it ready', async () => {
