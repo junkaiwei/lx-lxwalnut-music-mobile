@@ -1104,6 +1104,110 @@ for (const [source, cookie, expectedType, loginSource] of [
   if (liked.list[0].songmid) assert.equal(qqTrackIdentity.getQQLikedSongKey({ songmid: liked.list[0].songmid }), '42')
 })
 
+const loadQQReadRetry = (q, request, delay = (resume) => resume()) => {
+  const calls = []
+  const delays = []
+  const logs = []
+  const { default: user } = load('src/utils/musicSdk/tx/user.ts', {
+    '../../request': {
+      httpFetch: (_url, { headers }) => ({
+        promise: call('legacy', headers.Cookie).then((body) => ({ statusCode: 200, body })),
+      }),
+    },
+    './utils/crypto': {},
+    '@/utils/log': { txLog: { warn: (message) => logs.push(message) } },
+    '@/utils/accountInfo': {},
+    './login': { parseQQCookieCredential },
+    './qqCookie': txCookieModule,
+    './qqTrackIdentity': qqTrackIdentity,
+    './qqSessionAccess': businessAccess(q),
+    './qqAuthRequest': {},
+    './musicSearch': {},
+  }, {
+    setTimeout(resume, ms) {
+      delays.push(ms)
+      delay(resume)
+    },
+  })
+  const call = async (method, cookie) => {
+    calls.push({ method, cookie })
+    return request(calls.length)
+  }
+  user.sendSignedRequest = ({ req_0 }, snapshot) => call(req_0.method, snapshot.cookie)
+  return { user, calls, delays, logs }
+}
+
+test('all five QQ reads share four attempts, and logs count from 1 through 4', async () => {
+  for (const [read, method, legacy] of [
+    ['getUserPlaylists', 'legacy', true],
+    ['getUserPlaylists', 'GetPlaylistByUin'],
+    ['getCreatedPlaylists', 'GetPlaylistByUin'],
+    ['getFavSongs', 'CgiGetDiss'],
+    ['getFavPlaylists', 'CgiGetPlaylistFavInfo'],
+    ['getFavAlbums', 'CgiGetAlbumFavInfo'],
+  ]) {
+    const q = harness(legacy ? { original: payload() + '; skey=fake-skey' } : {})
+    const { user, calls, delays, logs } = loadQQReadRetry(q, () => ({ code: 50 }))
+    await assert.rejects(user[read](), /获取.*失败/)
+    assert.deepEqual(calls.map((call) => call.method), [method, method, method, method])
+    assert.deepEqual(delays, [200, 200, 200])
+    if (!legacy)
+      assert.deepEqual(logs.map((line) => line.match(/attempt=.*$/)?.[0]),
+        [1, 2, 3, 4].map((n) => 'attempt=' + n + ' maxAttempts=4'))
+  }
+})
+
+test('QQ owned reads keep the same retry budget after switching to the signed route', async () => {
+  const q = harness({
+    original: payload() + '; skey=fake-skey',
+    renew: async () => ({ result: 'ok', cookie: payload('12345', 'fake-rotated') }),
+  })
+  const { user, calls, delays, logs } = loadQQReadRetry(q, () => ({ code: 50 }), (resume) => {
+    if (calls.length === 1) void q.run('hourly').then(resume)
+    else resume()
+  })
+  await assert.rejects(user.getUserPlaylists(), /获取用户自建歌单失败/)
+  assert.deepEqual(calls.map(({ method }) => method),
+    ['legacy', 'GetPlaylistByUin', 'GetPlaylistByUin', 'GetPlaylistByUin'])
+  assert.deepEqual(delays, [200, 200, 200])
+  assert.deepEqual(logs.map((line) => line.match(/attempt=.*$/)?.[0]),
+    [2, 3, 4].map((n) => 'attempt=' + n + ' maxAttempts=4'))
+})
+
+test('QQ read retry stops on auth rejection, account switch before backoff, or switch during backoff', async () => {
+  for (const timing of ['auth', 'before', 'during']) {
+    const q = harness()
+    const { user, calls, delays } = loadQQReadRetry(q, () => {
+      if (timing === 'auth') throw new QQAuthenticationError()
+      if (timing === 'before') q.replace(payload('23456'))
+      return { code: 50 }
+    }, (resume) => {
+      q.replace(payload('23456'))
+      q.replace(payload())
+      resume()
+    })
+    await assert.rejects(user.getFavAlbums(),
+      timing === 'before' ? /获取收藏专辑失败/ : QQAuthenticationError)
+    assert.equal(calls.length, 1)
+    assert.deepEqual(delays, timing === 'during' ? [200] : [])
+  }
+})
+
+test('QQ read retry picks up a same-account rotated Cookie while backoff is pending', async () => {
+  const q = harness()
+  const first = q.observe()
+  const { user, calls, delays } = loadQQReadRetry(q, (n) => n === 1
+    ? { code: 50 }
+    : { code: 0, req_0: { code: 0, data: { v_list: [] } } }, (resume) => {
+    void q.run('hourly').then(resume)
+  })
+  await user.getFavAlbums()
+  assert.deepEqual(delays, [200])
+  assert.deepEqual(calls.map(({ cookie }) => cookie), [first.cookie, q.observe().cookie])
+  assert.notEqual(q.observe().cookie, first.cookie)
+  assert.equal(q.observe().accountVersion, first.accountVersion)
+})
+
 test('QQ login source follows a same-account renewal but replacing the login source invalidates pending work', async () => {
   const q = harness({ loginSource: 'web' })
   const original = q.observe()
@@ -1119,6 +1223,7 @@ test('QQ login source follows a same-account renewal but replacing the login sou
 
 const loadQQPlaylistDetail = (mode, data, reqCode = 0, pageFor = () => data) => {
   const requests = []
+  const payloads = []
   const cookie = mode === 'signed' ? 'uin=12345; qqmusic_key=fake' : 'uin=12345; skey=fake'
   const envelope = { code: reqCode, data }
   const { default: sdk } = load(
@@ -1127,18 +1232,22 @@ const loadQQPlaylistDetail = (mode, data, reqCode = 0, pageFor = () => data) => 
       './user': {
         sendSignedRequest: async (payload) => {
           requests.push('signed')
+          payloads.push(JSON.parse(JSON.stringify(payload)))
           return { code: 0, req_0: { ...envelope, data: pageFor(payload.req_0.param.song_begin) } }
         },
       },
       './login': { parseQQCookieCredential },
       '../../request': {
-        httpFetch: (_url, options) => {
+        httpFetch: (url, options) => {
           const legacy = Boolean(options.body?.req_1)
           requests.push(legacy ? 'legacy' : 'web')
-          const body = legacy
-            ? { code: 0, req_1: envelope }
-            : { code: 0, req_0: mode === 'legacy' ? { code: 4 } : envelope }
-          return { promise: Promise.resolve({ statusCode: 200, body }) }
+          if (legacy) return { promise: Promise.resolve({ statusCode: 200, body: { code: 0, req_1: envelope } }) }
+          const payload = JSON.parse(new URL(url).searchParams.get('data'))
+          payloads.push(payload)
+          assert.equal(options.headers.Cookie, cookie)
+          assert.equal(options.headers.Referer, 'https://y.qq.com/')
+          const req_0 = mode === 'legacy' ? { code: 4 } : { ...envelope, data: pageFor(payload.req_0.param.song_begin) }
+          return { promise: Promise.resolve({ statusCode: 200, body: { code: 0, req_0 } }) }
         },
       },
       '../../index': { decodeName: (s) => s, formatPlayTime: () => '', formatPlayCount: () => '' },
@@ -1156,7 +1265,7 @@ const loadQQPlaylistDetail = (mode, data, reqCode = 0, pageFor = () => data) => 
     },
     { console: { log: () => {} } }
   )
-  return { sdk, requests }
+  return { sdk, requests, payloads }
 }
 
 for (const mode of ['signed', 'web', 'legacy']) {
@@ -1197,6 +1306,41 @@ test('QQ keeps the original song mapping for a populated playlist', async () => 
   assert.equal(playlist.total, 1)
   assert.equal(playlist.list[0].songId, 42)
   assert.deepEqual(requests, ['signed'])
+})
+
+test('signed and web QQ details send the same CgiGetDiss payloads and map the same multi-page result', async () => {
+  const first = {
+    songlist: [{ id: 42, mid: 't42', title: 'First', album: { name: '', mid: '' } }],
+    total_song_num: 2,
+    dirinfo: { title: 'Paged', picurl: 'cover', creator: { nick: 'Creator' }, host_nick: 'Host', desc: 'One<br>Two' },
+  }
+  const second = { songlist: [{ id: 43, mid: 't43', title: 'Second', album: { name: '', mid: '' } }] }
+  const pageFor = (offset) => offset === 0 ? first : second
+  const signed = loadQQPlaylistDetail('signed', first, 0, pageFor)
+  const web = loadQQPlaylistDetail('web', first, 0, pageFor)
+  const signedResult = await signed.sdk.getListDetail('12345')
+  const webResult = await web.sdk.getListDetail('12345')
+  assert.deepEqual(signed.requests, ['signed', 'signed'])
+  assert.deepEqual(web.requests, ['web', 'web'])
+  const payload = (begin, num) => ({
+    comm: { ct: 24, cv: 1800 },
+    req_0: {
+      module: 'music.srfDissInfo.DissInfo',
+      method: 'CgiGetDiss',
+      param: {
+        disstid: 12345, dirid: 0, tag: !begin, song_begin: begin, song_num: num,
+        userinfo: !begin, orderlist: !begin, onlysonglist: Boolean(begin),
+      },
+    },
+  })
+  assert.deepEqual(signed.payloads, [payload(0, 999999), payload(1, 100)])
+  assert.deepEqual(web.payloads, signed.payloads)
+  assert.equal(JSON.stringify(webResult), JSON.stringify(signedResult))
+  assert.deepEqual(Array.from(signedResult.list, ({ songId }) => songId), [42, 43])
+  assert.equal(signedResult.total, 2)
+  assert.equal(signedResult.info.name, 'Paged')
+  assert.equal(signedResult.info.author, 'Creator')
+  assert.equal(signedResult.info.desc, 'One\nTwo')
 })
 
 test('QQ detail handles complete pages and rejects repetitions, missing pages, and moving totals', async () => {
