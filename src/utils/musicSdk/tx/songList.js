@@ -306,12 +306,11 @@ export default {
     }
     return id
   },
-  async getListDetailNew(id, tryNum = 0, session = captureQQSession()) {
+  async getListDetailNew(id, session = captureQQSession()) {
     assertAccount(session)
     const { cookie } = captureQQSession()
     const credential = parseQQCookieCredential(cookie)
     const hasSkey = /(?:^|;)\s*(?:skey|p_skey)=/.test(cookie)
-    if (tryNum > 2) return this.getListDetail2(id, 0, session)
 
     id = await this.getListId(id)
     assertAccount(session)
@@ -588,61 +587,49 @@ export default {
     id = await this.getListId(id)
 
     if (id === '99') {
-      try {
-        const payload = {
-          comm: { cv: 1602, ct: 20 },
-          req_0: {
-            module: 'music.radioProxy.MbTrackRadioSvr',
-            method: 'get_radio_track',
-            param: { id: 99, num: 30, from: 0, scene: 0, song_ids: [] },
-          },
-        }
-        const url = `https://u.y.qq.com/cgi-bin/musicu.fcg?loginUin=0&hostUin=0&format=json&inCharset=utf-8&outCharset=utf-8&notice=0&platform=wk_v15.json&needNewCode=0&data=${encodeURIComponent(JSON.stringify(payload))}`
+      const payload = {
+        comm: { cv: 1602, ct: 20 },
+        req_0: {
+          module: 'music.radioProxy.MbTrackRadioSvr',
+          method: 'get_radio_track',
+          param: { id: 99, num: 30, from: 0, scene: 0, song_ids: [] },
+        },
+      }
+      const url = `https://u.y.qq.com/cgi-bin/musicu.fcg?loginUin=0&hostUin=0&format=json&inCharset=utf-8&outCharset=utf-8&notice=0&platform=wk_v15.json&needNewCode=0&data=${encodeURIComponent(JSON.stringify(payload))}`
 
-        const { body } = await withQQBusinessAuth(
-          captureQQSession(),
-          true,
-          (cookie) =>
-            httpFetch(url, {
-              headers: { Cookie: cookie },
-            }).promise,
-          (response) => response.statusCode === 200 && hasQQAuthenticationRejection(response.body)
-        )
+      const { body } = await withQQBusinessAuth(
+        captureQQSession(),
+        true,
+        (cookie) =>
+          httpFetch(url, {
+            headers: { Cookie: cookie },
+          }).promise,
+        (response) => response.statusCode === 200 && hasQQAuthenticationRejection(response.body)
+      )
 
-        const tracks = body?.req_0?.data?.tracks || []
-        if (!tracks.length) throw new Error('QQ音乐未返回推荐歌曲')
+      const tracks = body?.req_0?.data?.tracks || []
+      if (!tracks.length) throw new Error('QQ音乐未返回推荐歌曲')
 
-        const list = await this.filterListDetailNew(tracks)
-        assertAccount(session)
-        return {
-          list,
-          page: 1,
-          limit: list.length + 1,
-          total: list.length,
-          source: 'tx',
-          info: {
-            name: '猜你喜欢',
-            img: 'https://y.gtimg.cn/mediastyle/y/img/cover_qzone_130.jpg',
-            desc: '根据你的喜好推荐的歌曲',
-            author: '',
-            play_count: '',
-          },
-        }
-      } catch (error) {
-        if (error instanceof QQAuthenticationError) throw error
-        if (
-          error.message &&
-          (error.message.includes('Cookie已过期') || error.message.includes('登录状态已过期'))
-        ) {
-          throw error
-        }
-        throw error
+      const list = await this.filterListDetailNew(tracks)
+      assertAccount(session)
+      return {
+        list,
+        page: 1,
+        limit: list.length + 1,
+        total: list.length,
+        source: 'tx',
+        info: {
+          name: '猜你喜欢',
+          img: 'https://y.gtimg.cn/mediastyle/y/img/cover_qzone_130.jpg',
+          desc: '根据你的喜好推荐的歌曲',
+          author: '',
+          play_count: '',
+        },
       }
     }
 
     try {
-      const result = await this.getListDetailNew(id, 0, session)
-      return result
+      return await this.getListDetailNew(id, session)
     } catch (error) {
       if (error instanceof QQAuthenticationError) throw error
       if (
