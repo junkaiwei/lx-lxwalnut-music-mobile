@@ -2,7 +2,7 @@ import { weapi, linuxapi } from './utils/crypto'
 import { httpFetch } from '../../request'
 import { formatPlayTime, sizeFormate, dateFormat, formatPlayCount } from '../../index'
 import musicDetailApi from './musicDetail'
-import { eapiRequest } from './utils/index'
+import { eapiRequest, readCookieField } from './utils/index'
 import { formatSingerName } from '../utils'
 import settingState from '@/store/setting/state'
 import { sanitizeCookieWithLog } from '@/utils/cookie'
@@ -15,6 +15,17 @@ import { sanitizeCookieWithLog } from '@/utils/cookie'
  * tell throttling from a genuinely missing playlist. The reason is now carried into the message.
  */
 let lastDetailFailReason = ''
+
+const detailCookie = (raw = '') => {
+  // Renewal appends MUSIC_U and __csrf; prefer that pair over the earlier copies.
+  const latest = new Map()
+  for (const field of raw.replace(/^\s*cookie\s*:\s*/i, '').split(/[\r\n\t\u2028\u2029；;&]+/)) {
+    const match = field.match(/^\s*(MUSIC_U|__csrf)\s*=\s*(\S+)\s*$/)
+    if (match) latest.set(match[1], `${match[1]}=${match[2]}`)
+  }
+  return sanitizeCookieWithLog([...latest.values(), raw.replace(/^\s*cookie\s*:\s*/i, '')].join('; '), 'wy/list')
+}
+
 
 export default {
   _requestObj_tags: null,
@@ -90,13 +101,8 @@ export default {
       the body came back empty, JSON parsing failed, the fallback retried, and `try max num` surfaced.
       The login cookie from settings is now used as a fallback (sanitized), matching song detail.
     */
-    const effectiveCookie =
-      cookie || sanitizeCookieWithLog(settingState.setting['common.wy_cookie'], 'wy/list')
-    // Diagnostic: did this playlist open carry a login cookie? (Logcat filter `[WY][list]`)
-    console.log(
-      `[WY][list] detail_start id=${id} page=${page} cookie=${cookie ? `yes(len=${String(cookie).length})` : 'none'} try=${tryNum}`
-    )
-
+    const effectiveCookie = cookie || detailCookie(settingState.setting['common.wy_cookie'] || '')
+    const csrfToken = readCookieField(effectiveCookie, '__csrf') || readCookieField(effectiveCookie, '_csrf')
     const headersBase = {
       'User-Agent':
         'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/108.0.0.0 Safari/537.36 Edg/108.0.1462.54',
@@ -117,7 +123,7 @@ export default {
           id,
           n: this.limit_song,
           s: 8,
-          csrf_token: '',
+          csrf_token: csrfToken,
         }),
       })
 
