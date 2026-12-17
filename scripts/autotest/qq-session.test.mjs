@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
@@ -7,6 +8,7 @@ import ts from 'typescript'
 
 const require = createRequire(import.meta.url)
 const {
+  fingerprintQQMusicKey,
   mergeQQCookie,
   normalizeQQCookie,
   parseQQCookieCredential,
@@ -20,6 +22,14 @@ const playlistRequestModule = require('../../.tmp/autotest/src/core/platformPlay
 const qqTrackIdentity = require('../../.tmp/autotest/src/utils/musicSdk/tx/qqTrackIdentity.js')
 
 const NOW = 1700000000000
+const expectedKeyId = (key) => createHash('sha256').update(key).digest('hex').slice(0, 12)
+
+test('QQ diagnostic fingerprints contain no raw MusicKey and tolerate malformed input', () => {
+  assert.equal(fingerprintQQMusicKey('fake-old'), expectedKeyId('fake-old'))
+  assert.notEqual(fingerprintQQMusicKey('fake-old'), fingerprintQQMusicKey('fake-new'))
+  assert.equal(fingerprintQQMusicKey(''), '-')
+  assert.equal(fingerprintQQMusicKey('\ud800'), '-')
+})
 const payload = (id = '12345', key = 'fake-old', created = NOW - QQ_RENEW_AGE) =>
   `uin=${id}; qm_keyst=${key}; psrf_qqopenid=fake-open; psrf_qqaccess_token=fake-access; psrf_qqrefresh_token=fake-refresh; psrf_musickey_createtime=${created / 1000}`
 const pause = () => {
@@ -408,6 +418,7 @@ const accountViewFixture = ({ verify, cached, renewal, original = payload('12345
   const setting = { 'common.tx_cookie': original, 'common.tx_cookie_source': 'web' }
   const effects = []
   const checks = []
+  const logs = []
   const api = load('src/core/platformAccount.ts', {
     '@/core/platformPlaylistSession': {},
     '@react-native-async-storage/async-storage': {
@@ -433,10 +444,10 @@ const accountViewFixture = ({ verify, cached, renewal, original = payload('12345
     '@/utils/musicSdk/kg/user': {},
     '@/utils/tools': { toMD5: (value) => value },
     '@/core/common': { updateSetting: (diff) => Object.assign(setting, diff) },
-    '@/utils/log': { devLog() {} },
+    '@/utils/log': { txLog: { info: (...args) => logs.push(args.join(' ')) } },
   })
   return {
-    api, candidate, checks, original,
+    api, candidate, checks, logs, original,
     show(cookie = setting['common.tx_cookie'], visible = true) {
       effects.length = 0
       const view = api.usePlatformAccount('tx', cookie, visible)
@@ -446,6 +457,17 @@ const accountViewFixture = ({ verify, cached, renewal, original = payload('12345
     switchTo(cookie) { setting['common.tx_cookie'] = cookie },
   }
 }
+
+test('the QQ account check log correlates the before and verified after keys without secrets', async () => {
+  const q = accountViewFixture({ verify: async () => ({ name: 'Test Name', avatar: 'fake-avatar', uin: '12345' }) })
+  await q.api.renewCurrentQQAccount()
+  assert.equal(q.logs.length, 1)
+  const row = q.logs[0]
+  assert.match(row, /qq_check_result trigger=manual status=valid result=renewed/)
+  assert.ok(row.includes('old_key=' + expectedKeyId('fake-old')))
+  assert.ok(row.includes('active_key=' + expectedKeyId('fake-new')))
+  assert.doesNotMatch(row, /fake-(old|new|refresh)|12345/)
+})
 
 test('same-account renewal retains the cached QQ profile on transient failure, but switching never shows the old profile', async () => {
   const cached = { name: 'Test Name', avatar: 'fake-avatar' }
@@ -735,7 +757,7 @@ test('web renewal uses the verified QQ request format and merges sparse or 72-ho
     'node-forge': {},
     './utils/crypto': {},
     '@/utils/request': {},
-    '@/utils/log': { log: {}, devLog: (value) => logs.push(value) },
+    '@/utils/log': { log: {}, txLog: { info: (...args) => logs.push(args.join(' ')) } },
     './qqCookie': txCookieModule,
     './qqTrackIdentity': qqTrackIdentity,
     './qqAuthRequest': {
@@ -802,7 +824,10 @@ test('web renewal uses the verified QQ request format and merges sparse or 72-ho
   assert.equal(renewed.get('keyExpiresIn'), '')
   assert.equal(renewed.get('key_expires_in'), '')
   assert.equal(qqRenewalDue(snakeCase.cookie, NOW + 258000 * 1000), true)
-  assert.ok(!logs.join('\n').includes('fake-new'))
+  assert.match(logs[0], /qq_refresh_reply status=key_received login=qq code=0/)
+  assert.ok(logs[0].includes('old_key=' + expectedKeyId('fake-old')))
+  assert.ok(logs[0].includes('received_key=' + expectedKeyId('fake-new')))
+  assert.doesNotMatch(logs.join('\n'), /fake-(old|new|refresh|access)/)
   responseCode = 2001
   assert.equal((await requestQQCredentialRenewal(original)).result, 'rejected')
   responseCode = 0
@@ -1247,6 +1272,40 @@ for (const [source, cookie, expectedType, loginSource] of [
   assert.equal(playlists.find((p) => !p.isFavorites).name, 'Created')
   assert.equal(liked.list[0].mid, '42')
   if (liked.list[0].songmid) assert.equal(qqTrackIdentity.getQQLikedSongKey({ songmid: liked.list[0].songmid }), '42')
+})
+
+test('QQ songlist write log records confirmed and rejected replies against the actual request key only', async () => {
+  const q = harness()
+  const logs = []
+  let code = 0
+  const { default: user } = load('src/utils/musicSdk/tx/user.ts', {
+    '../../request': { httpFetch: (_url, { body }) => {
+      assert.equal(body.comm.authst, 'fake-old')
+      return { promise: Promise.resolve({ statusCode: 200, body: {
+        code: 0, req_0: { code, data: { retCode: 0, result: { dirId: 44 } } },
+      } }) }
+    } },
+    './utils/crypto': { zzcSign: async () => 'fake-sign' },
+    '@/utils/log': { txLog: { info: (...args) => logs.push(args.join(' ')), warn() {} } },
+    '@/utils/accountInfo': {},
+    './qqDiss': {},
+    './qqAuthRequest': {},
+    './login': { parseQQCookieCredential },
+    './qqCookie': txCookieModule,
+    './qqSessionAccess': businessAccess(q),
+    './qqTrackIdentity': qqTrackIdentity,
+    './musicSearch': {},
+  })
+  const req = { req_0: { method: 'AddSonglist', module: 'music.musicasset.PlaylistDetailWrite', param: { dirId: 44 } } }
+  await user.sendSignedRequest(req)
+  code = 80105
+  await user.sendSignedRequest(req)
+  await user.sendSignedRequest({ req_0: { method: 'GetPlaylistByUin', module: 'music.musicasset.PlaylistBaseRead' } })
+  assert.equal(logs.length, 2)
+  assert.match(logs[0], /method=AddSonglist status=confirmed http=200 outer=0 inner=0 ret=0/)
+  assert.match(logs[1], /method=AddSonglist status=failed http=200 outer=0 inner=80105 ret=0/)
+  assert.ok(logs.every((line) => line.includes('key=' + expectedKeyId('fake-old'))))
+  assert.doesNotMatch(logs.join('\n'), /fake-(old|refresh|access)/)
 })
 
 const loadQQReadRetry = (q, request, delay = (resume) => resume()) => {
