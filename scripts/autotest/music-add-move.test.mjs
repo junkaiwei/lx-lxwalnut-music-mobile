@@ -18,10 +18,42 @@ const { outputText, diagnostics } = ts.transpileModule(
 )
 assert.deepEqual(diagnostics, [])
 
+const kgApiSource = ts.transpileModule(
+  readFileSync(new URL('../../src/utils/musicSdk/kg/utils/api.ts', import.meta.url), 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true },
+    reportDiagnostics: true,
+  }
+)
+assert.deepEqual(kgApiSource.diagnostics, [])
+
+const kgAddFixture = (request) => {
+  const exports = {}
+  const mocks = {
+    axios: request,
+    'react-native-quick-md5': { stringMd5: () => 'fake-md5' },
+    '@craftzdog/react-native-buffer': { Buffer },
+    './crypto': {},
+    './shared': { generateDeviceId: () => 'test-device', generateMid: () => 'test-mid' },
+    '@/utils/common': {},
+    '@/utils/hooks/useCookieGuard': {},
+    '@/utils/accountInfo': {},
+  }
+  runInNewContext(kgApiSource.outputText, {
+    exports,
+    global: { lx: {} },
+    require: (name) => {
+      assert.ok(Object.hasOwn(mocks, name), 'Missing mock ' + name)
+      return mocks[name]
+    },
+  })
+  return exports.addSongToPlaylist
+}
+
 const modalFixture = (source, {
   isMove = true,
   trackSource = source,
   addResult,
+  kgResponse,
   failLocalRemove = false,
   switchDuringAdd = false,
 } = {}) => {
@@ -40,7 +72,7 @@ const modalFixture = (source, {
   const add = async (...args) => {
     actions.push(['add', ...args])
     if (switchDuringAdd) currentVersion++
-    return addResult ?? { success: true, confirmedIds: ['42'], isLikedPlaylist: true }
+    return addResult ?? { success: true, confirmedIds: ['42'], isLikedPlaylist: true, song: { fileid: 1, hash: 'fake-hash' } }
   }
 
   const isCurrentPlaylistAccount = (account) => account.version === currentVersion
@@ -58,7 +90,7 @@ const modalFixture = (source, {
       },
     },
     '@/core/platformPlaylistSession': {
-      capturePlaylistAccount: () => ({ source, cookie: 'fake-cookie', version: currentVersion }),
+      capturePlaylistAccount: () => ({ source, cookie: kgResponse ? 'userid=9; token=test' : 'fake-cookie', version: currentVersion }),
       isCurrentPlaylistAccount,
     },
     react: {
@@ -89,7 +121,12 @@ const modalFixture = (source, {
       resolveQQTrack: () => ({ songId: '42' }),
     },
     '@/utils/musicSdk/kg/utils/api': {
-      addSongToPlaylist: (cookie, id, song) => add(cookie, id, song.hash),
+      addSongToPlaylist: kgResponse
+        ? kgAddFixture(async (request) => {
+          actions.push(['add', request.data.listid, request.data.data[0].hash])
+          return { data: kgResponse }
+        })
+        : (cookie, id, song) => add(cookie, id, song.hash),
     },
     '@/core/list': {
       removeListMusics: async (id, [songId]) => {
@@ -191,4 +228,56 @@ test('cross-platform WY and KG moves reject colliding foreign IDs without changi
     assert.ok(!add.actions.some(([action]) => action === 'remove-local'))
     assert.deepEqual(add.actions.at(-1), ['toast', 'list_edit_action_tip_add_success'])
   }
+})
+
+
+test('KG move requires a confirmed song receipt from the real SDK parser', async () => {
+  for (const info of [
+    undefined, [], [{}], [{ fileid: 0 }], [{ fileid: 876 }], [{ fileid: 876, hash: ' ' }],
+    [{ fileid: 876, mixsongid: 42 }], [{ fileid: 17, hash: 'different' }],
+  ]) {
+    const kgResponse = { status: 1, data: { info } }
+    const move = modalFixture('kg', { kgResponse })
+    await move.choose()
+    assert.deepEqual(move.actions, [
+      ['add', 17, 'fake-hash'],
+      ['toast', '酷狗未返回可确认的添加结果，已保留原歌曲，请手动刷新目标歌单查看'],
+    ])
+
+    // Plain add keeps its existing handling of provider-level success.
+    const plain = modalFixture('kg', { isMove: false, kgResponse })
+    await plain.choose()
+    assert.deepEqual(plain.actions, [
+      ['add', 17, 'fake-hash'],
+      ['commit', true, 'fake-hash', true],
+      ['publish', 'kg', '17', true],
+      ['onAdded'],
+      ['toast', 'list_edit_action_tip_add_success'],
+    ])
+  }
+
+  const kgResponse = { status: 1, data: { info: [{ fileid: '876', hash: 'FAKE-HASH' }] } }
+  const confirmed = modalFixture('kg', { kgResponse })
+  await confirmed.choose()
+  assert.deepEqual(confirmed.actions, [
+    ['add', 17, 'fake-hash'],
+    ['commit', true, 'fake-hash', true],
+    ['publish', 'kg', '17', true],
+    ['remove-local', confirmed.fromListId, confirmed.musicInfo.id],
+    ['onAdded'],
+    ['toast', 'list_edit_action_tip_move_success'],
+  ])
+})
+
+test('KG plain add with a numeric fallback ID retains provider success', async () => {
+  let requests = 0
+  const add = kgAddFixture(async (request) => {
+    requests++
+    assert.equal(request.data.data[0].hash, 42)
+    return { data: { status: 1 } }
+  })
+  const result = await add('userid=9; token=test', 17, { hash: 42, name: 'song' })
+  assert.equal(requests, 1)
+  assert.equal(result.success, true)
+  assert.equal(result.song, null)
 })

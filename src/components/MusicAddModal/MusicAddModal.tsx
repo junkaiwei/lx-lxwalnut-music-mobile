@@ -238,6 +238,8 @@ export default forwardRef<MusicAddModalType, MusicAddModalProps>(({ onAdded }, r
           mixsongid,
         })
         if (!result.success) throw new Error(result.message || failed)
+        if (isMove && !result.song)
+          throw new Error('酷狗未返回可确认的添加结果，已保留原歌曲，请手动刷新目标歌单查看')
         const likes = isOwnFavoriteList(account, `kg__${toListId}`)
         if (!commitPlatformTracksWrite(account, likes, undefined, {
           likes: { ids: [likeKey], liked: true },
