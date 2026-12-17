@@ -46,6 +46,7 @@ export const createQQSession = <Profile>(dependencies: {
   verify: (cookie: string, mode: 'profile' | 'renewed-key') => Promise<Profile>
   renew: (cookie: string, kind: QQLoginKind) => Promise<QQRenewal>
   setStatus: (snapshot: QQSessionSnapshot, status: QQSessionStatus, profile?: Profile, previousCookie?: string) => void
+  onCheckResult?: (trigger: QQCheckTrigger, snapshot: QQSessionSnapshot, active: QQSessionSnapshot, result: QQRefreshResult) => void
   now?: () => number
 }) => {
   const now = dependencies.now ?? Date.now
@@ -189,6 +190,10 @@ export const createQQSession = <Profile>(dependencies: {
           success: false,
           reason: renewed?.result || (status === 'valid' ? 'not_due' : status),
         }
+      })
+      .then((result) => {
+        dependencies.onCheckResult?.(trigger, snapshot, current, result)
+        return result
       })
       .finally(() => {
         if (inFlight?.task === task) inFlight = undefined

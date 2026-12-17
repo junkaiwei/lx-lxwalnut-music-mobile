@@ -11,6 +11,7 @@ import { txLog } from '@/utils/log'
 import { extractAccountInfo } from '@/utils/accountInfo'
 import { buildQQComm, createQQDevice, getQQQimei, parseQQCookieCredential } from './login'
 import {
+  fingerprintQQMusicKey,
   getQQCookieValue as getCookieValue,
   normalizeQQAccountId,
   QQAuthenticationError,
@@ -569,6 +570,11 @@ export default {
       'music.musicasset.AlbumFavRead',
       'music.srfDissInfo.DissInfo',
     ].includes(module)
+    const playlistWrite = [
+      'music.musicasset.PlaylistBaseWrite',
+      'music.musicasset.PlaylistDetailWrite',
+      'music.musicasset.PlaylistFavWrite',
+    ].includes(module)
     if (!isCurrentQQAccount(snapshot)) throw new QQAuthenticationError()
     const response = await withQQBusinessAuth(
       captureQQSession(),
@@ -577,6 +583,29 @@ export default {
         const signedPayload = { ...payload, comm: buildAuthComm(cookie, payload?.comm || {}, requestedSession.loginSource) }
         const sign = await zzcSign(JSON.stringify(signedPayload))
         if (!isCurrentQQSession(requestedSession)) throw new QQAuthenticationError()
+        const writeReply = (http: number | '-', body?: any) => {
+          if (!playlistWrite) return
+          const data = body?.req_0?.data
+          const code = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) ? value : '-'
+          const outer = code(body?.code)
+          const inner = code(body?.req_0?.code)
+          const ret = code(data?.retCode)
+          const favResult = code(data?.result)
+          const failed = (http !== '-' && http !== 200) ||
+            [outer, inner, ret, favResult].some((value) => value !== '-' && value !== 0)
+          const dirId = positiveWireId(payload.req_0.param?.dirId)
+          const confirmed = http === 200 && inner === 0 && (outer === 0 ||
+            (outer === '-' && module !== 'music.musicasset.PlaylistDetailWrite')) && (
+            module === 'music.musicasset.PlaylistFavWrite'
+              ? (data?.result == null || favResult === 0) && !data?.v_failedPlaylistId?.length
+              : ret === 0 && (method !== 'AddSonglist' ||
+                (Boolean(dirId) && positiveWireId(data?.result?.dirId) === dirId))
+          )
+          txLog.info?.(
+            'qq_playlist_write_reply',
+            `method=${method} status=${failed ? 'failed' : confirmed ? 'confirmed' : 'unknown'} http=${http} outer=${outer} inner=${inner} ret=${ret} result_code=${favResult} key=${fingerprintQQMusicKey(String(signedPayload.comm.authst ?? ''))}`
+          )
+        }
         return receiveQQJson(
           httpFetch(`${TX_MUSIC_U_FCG}?sign=${sign}`, {
             method: 'POST',
@@ -587,7 +616,13 @@ export default {
             },
             body: signedPayload,
           }).promise
-        )
+        ).then((reply) => {
+          writeReply(reply.statusCode, reply.body)
+          return reply
+        }, (error: unknown) => {
+          writeReply('-')
+          throw error
+        })
       },
       (response) => response.statusCode === 200 && hasQQAuthenticationRejection(response.body)
     )
