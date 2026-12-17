@@ -45,7 +45,7 @@ export const createQQSession = <Profile>(dependencies: {
   writeCookie: (cookie: string) => void
   verify: (cookie: string, mode: 'profile' | 'renewed-key') => Promise<Profile>
   renew: (cookie: string, kind: QQLoginKind) => Promise<QQRenewal>
-  setStatus: (snapshot: QQSessionSnapshot, status: QQSessionStatus, profile?: Profile) => void
+  setStatus: (snapshot: QQSessionSnapshot, status: QQSessionStatus, profile?: Profile, previousCookie?: string) => void
   now?: () => number
 }) => {
   const now = dependencies.now ?? Date.now
@@ -78,8 +78,8 @@ export const createQQSession = <Profile>(dependencies: {
 
   const isCurrent = (snapshot: QQSessionSnapshot) => observe() === snapshot
   const skipped = (reason: string): QQRefreshResult => ({ success: false, skipped: true, reason })
-  const report = (snapshot: QQSessionSnapshot, status: QQSessionStatus, profile?: Profile) => {
-    if (isCurrent(snapshot)) dependencies.setStatus(snapshot, status, profile)
+  const report = (snapshot: QQSessionSnapshot, status: QQSessionStatus, profile?: Profile, previousCookie?: string) => {
+    if (isCurrent(snapshot)) dependencies.setStatus(snapshot, status, profile, previousCookie)
   }
 
   const run = (trigger: QQCheckTrigger, snapshot = observe()): Promise<QQRefreshResult> => {
@@ -162,7 +162,8 @@ export const createQQSession = <Profile>(dependencies: {
                 report(
                   committed,
                   result.status,
-                  result.status === 'valid' ? result.profile : undefined
+                  result.status === 'valid' ? result.profile : undefined,
+                  result.status === 'error' ? snapshot.cookie : undefined
                 )
                 return { success: true, rotated, version: committed.version }
               }
