@@ -22,6 +22,7 @@ import android.os.Looper;
 import android.util.Log;
 import android.widget.RemoteViews;
 
+import com.lxwalnut.music.mobile.BuildConfig;
 import com.guichaguri.trackplayer.service.MusicService;
 import com.lxwalnut.music.mobile.R;
 
@@ -34,10 +35,12 @@ import java.util.concurrent.Executors;
 public class MusicWidgetProvider extends AppWidgetProvider {
 
     private static final String TAG = "MusicWidget";
-    public static final String ACTION_PLAY_PAUSE = "com.lxwalnut.music.mobile.widget.PLAY_PAUSE";
-    public static final String ACTION_PREV = "com.lxwalnut.music.mobile.widget.PREV";
-    public static final String ACTION_NEXT = "com.lxwalnut.music.mobile.widget.NEXT";
-    public static final String ACTION_UPDATE_WIDGET = "com.lxwalnut.music.mobile.widget.UPDATE";
+    private static final String ACTION_PREFIX = BuildConfig.APPLICATION_ID + ".widget.";
+
+    public static final String ACTION_PLAY_PAUSE = ACTION_PREFIX + "PLAY_PAUSE";
+    public static final String ACTION_PREV = ACTION_PREFIX + "PREV";
+    public static final String ACTION_NEXT = ACTION_PREFIX + "NEXT";
+    public static final String ACTION_UPDATE_WIDGET = ACTION_PREFIX + "UPDATE";
 
     private static final String PREFS_NAME = "MusicWidgetPrefs";
     private static final String KEY_TITLE = "widget_title";

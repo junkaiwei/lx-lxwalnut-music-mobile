@@ -6,8 +6,9 @@ export const exitApp = (reason = 'Unknown') => UtilsModule.exitApp(reason)
 
 export const getSupportedAbis = UtilsModule.getSupportedAbis
 
-export const installApk = (filePath: string, fileProviderAuthority: string) =>
-  UtilsModule.installApk(filePath, fileProviderAuthority)
+export const installApk = (filePath: string) => UtilsModule.installApk(filePath)
+
+export const APP_DEEP_LINK_SCHEME = UtilsModule.appDeepLinkScheme as string
 
 export const screenkeepAwake = () => {
   if (global.lx.isScreenKeepAwake) return

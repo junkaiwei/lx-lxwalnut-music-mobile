@@ -59,6 +59,7 @@ import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Locale;
 import java.util.Collections;
 import java.util.HashMap;
@@ -66,6 +67,7 @@ import java.util.HashSet;
 import java.util.Set;
 import java.util.Objects;
 
+import com.lxwalnut.music.mobile.BuildConfig;
 import com.lxwalnut.music.mobile.XiaoAiForegroundService;
 
 public class UtilsModule extends ReactContextBaseJavaModule {
@@ -320,6 +322,11 @@ public class UtilsModule extends ReactContextBaseJavaModule {
     return "UtilsModule";
   }
 
+  @Override
+  public Map<String, Object> getConstants() {
+    return Collections.singletonMap("appDeepLinkScheme", BuildConfig.APP_DEEP_LINK_SCHEME);
+  }
+
   @ReactMethod
   public void addListener(String eventName) {
     if (listenerCount == 0) {
@@ -393,7 +400,8 @@ public class UtilsModule extends ReactContextBaseJavaModule {
   }
 
   @ReactMethod
-  public void installApk(String filePath, String fileProviderAuthority, Promise promise) {
+  public void installApk(String filePath, Promise promise) {
+    final String fileProviderAuthority = BuildConfig.APPLICATION_ID + ".provider";
     // https://github.com/mikehardy/react-native-update-apk/blob/master/android/src/main/java/net/mikehardy/rnupdateapk/RNUpdateAPK.java
     File file = new File(filePath);
     if (!file.exists()) {

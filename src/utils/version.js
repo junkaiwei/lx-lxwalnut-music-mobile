@@ -7,7 +7,7 @@ import {
   unlink,
 } from '@/utils/fs'
 import { getSupportedAbis, installApk } from '@/utils/nativeModules/utils'
-import { APP_PROVIDER_NAME, RELEASE_REPO } from '@/config/constant'
+import { RELEASE_REPO } from '@/config/constant'
 import { fetchViaAccel, getAccelOrder, rawFileUrl, releaseAssetUrl } from '@/utils/githubAccel'
 import { log } from '@/utils/log'
 
@@ -137,5 +137,5 @@ export const updateApp = async () => {
     throw new Error(`APK file not found at: ${apkSavePath}`)
   }
 
-  await installApk(apkSavePath, APP_PROVIDER_NAME)
+  await installApk(apkSavePath)
 }

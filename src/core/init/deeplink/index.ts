@@ -1,4 +1,5 @@
 import { Linking } from 'react-native'
+import { APP_DEEP_LINK_SCHEME } from '@/utils/nativeModules/utils'
 import { errorDialog } from './utils'
 import { handleMusicAction } from './musicAction'
 import { handlePlayerAction, type PlayerAction } from './playerAction'
@@ -11,9 +12,11 @@ import { setPendingAction } from '@/core/pendingAction'
 import { extname, stat } from '@/utils/fs'
 import { handleFileMusicAction, handleFileJSAction, handleFileLXMCAction } from './fileAction'
 
+const APP_DEEP_LINK_PREFIX = `${APP_DEEP_LINK_SCHEME}://`
+
 const handleLinkAction = async (link: string) => {
   const [url, hash] = link.split('#')
-  const [type, action, ...paths] = url.replace('lxmusic://', '').split('/')
+  const [type, action, ...paths] = url.slice(APP_DEEP_LINK_PREFIX.length).split('/')
   const params: {
     paths: string[]
     data?: string
@@ -120,7 +123,7 @@ const handleFileAction = async (link: string) => {
 }
 
 const runLinkAction = async (link: string) => {
-  if (link.startsWith('lxmusic://')) {
+  if (link.startsWith(APP_DEEP_LINK_PREFIX)) {
     try {
       await handleLinkAction(link)
     } catch (err: any) {

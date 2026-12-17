@@ -106,6 +106,22 @@ def verCode = npmPackageJson["versionCode"]
 def verName = npmPackageJson["version"]
 def applicationName = npmPackageJson["name"]
 
+// The Java namespace stays stable; only the installed app identity varies.
+def identity = new JsonSlurper().parse(rootProject.file("build-identity.json"))
+def appPackageName = providers.gradleProperty("APP_PACKAGE_NAME")
+        .orElse(providers.environmentVariable("APP_PACKAGE_NAME"))
+        .getOrElse(identity.applicationId as String)
+def deepLinkScheme = providers.gradleProperty("APP_DEEP_LINK_SCHEME")
+        .orElse(providers.environmentVariable("APP_DEEP_LINK_SCHEME"))
+        .getOrElse(identity.deepLinkScheme as String)
+
+if (!(appPackageName ==~ /[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+/)) {
+    throw new GradleException("APP_PACKAGE_NAME must be a valid Android application ID")
+}
+if (!(deepLinkScheme ==~ /[a-z][a-z0-9+.-]*/)) {
+    throw new GradleException("APP_DEEP_LINK_SCHEME must be a lowercase URI scheme")
+}
+
 // Release signing values come from exactly two non-committed sources:
 //   1. -PMYAPP_UPLOAD_* properties (CI, injected from repository secrets)
 //   2. android/keystore.properties (local, listed in .gitignore)
@@ -178,7 +194,11 @@ android {
 
     namespace "com.lxwalnut.music.mobile"
     defaultConfig {
-        applicationId "com.lxwalnut.music.mobile"
+        applicationId appPackageName
+        manifestPlaceholders["appDeepLinkScheme"] = deepLinkScheme
+        buildConfigField "String", "APP_DEEP_LINK_SCHEME", "\"$deepLinkScheme\""
+        resValue "string", "shortcut_recognition_uri", "${deepLinkScheme}://recognition"
+        resValue "string", "shortcut_setting_uri", "${deepLinkScheme}://nav?target=setting"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode verCode
@@ -212,7 +232,7 @@ android {
     buildTypes {
         debug {
             signingConfig signingConfigs.debug
-            applicationIdSuffix ".dev"
+            applicationIdSuffix (identity.debugSuffix as String)
         }
         release {
             // Signing material is resolved before the android block: a release

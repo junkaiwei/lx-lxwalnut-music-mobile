@@ -1,0 +1,5 @@
+{
+  "applicationId": "com.apple.android.music",
+  "deepLinkScheme": "lxmusic",
+  "debugSuffix": ".dev"
+}
