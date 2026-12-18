@@ -5,21 +5,24 @@ import settingState from '@/store/setting/state'
 import { webDAVLog } from '@/core/webdavMusic/logger'
 
 let client: any = null
+let clientSettings: { url: string; username: string; password: string } | null = null
 
 function getClient() {
-  if (client) return client
-
   const settings = settingState.setting
   const url = settings['sync.webdav.url']
   const username = settings['sync.webdav.username']
   const password = settings['sync.webdav.password']
 
   if (!url || !username) {
+    resetClient()
     webDAVLog.warn('client_init_failed stage=get_client reason=invalid_param')
     return null
   }
 
+  if (client && clientSettings?.url === url && clientSettings.username === username &&
+    clientSettings.password === password) return client
   client = createClient(url, { username, password })
+  clientSettings = { url, username, password }
   return client
 }
 
@@ -28,6 +31,7 @@ function getClient() {
  */
 export function resetClient() {
   client = null
+  clientSettings = null
 }
 
 export async function testConnection(): Promise<boolean> {
