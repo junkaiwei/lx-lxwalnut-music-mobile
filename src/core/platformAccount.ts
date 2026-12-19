@@ -1,4 +1,5 @@
 import { capturePlaylistAccount, isCurrentPlaylistAccount } from '@/core/platformPlaylistSession'
+import { createManualCookieReplacement, type ManualCookieResult } from './manualCookieReplacement'
 import AsyncStorage from '@react-native-async-storage/async-storage'
 import { useEffect, useState } from 'react'
 import { AppState } from 'react-native'
@@ -6,7 +7,7 @@ import settingState from '@/store/setting/state'
 import { sanitizeCookie, sanitizeCookieWithLog } from '@/utils/cookie'
 import wyUser from '@/utils/musicSdk/wy/user'
 import { requestQQCredentialRenewal } from '@/utils/musicSdk/tx/login'
-import { fingerprintQQMusicKey, normalizeQQCookie, QQ_CHECK_INTERVAL, readQQCookie } from '@/utils/musicSdk/tx/qqCookie'
+import { fingerprintQQMusicKey, normalizeQQCookie, QQAuthenticationError, QQ_CHECK_INTERVAL, readQQCookie } from '@/utils/musicSdk/tx/qqCookie'
 import { createQQSession, type QQCheckTrigger } from '@/utils/musicSdk/tx/qqSession'
 import { bindQQSession } from '@/utils/musicSdk/tx/qqSessionAccess'
 import settingActions from '@/store/setting/action'
@@ -294,6 +295,7 @@ const registerQQAccount = () => {
     void checkQQAccount('cookie')
   })
   global.app_event.on('tx-cookie-set', (cookie: string, source?: 'web' | 'native') => {
+    cancelManualCookieReplacement('tx')
     writeQQCookie(cookie, source ?? '')
     void checkQQAccount('cookie')
   })
@@ -314,9 +316,75 @@ const registerCookiePersistence = (
   registeredCookieEvents.add(platform)
   type CookieEvent = { on: (event: string, handler: (cookie: string) => void) => void }
   ;(global.app_event as unknown as CookieEvent).on(`${platform}-cookie-set`, (cookie: string) => {
+    if (platform === 'wy' && !cookie) cancelManualCookieReplacement('wy')
     updateSetting({ [settingKey]: cookie } as Partial<LX.AppSetting>)
     if (cookie) void checkPlatformAccount(platform)
   })
+}
+
+type ManualCookiePlatform = 'wy' | 'tx'
+const manualReplacement = createManualCookieReplacement<ManualCookiePlatform>()
+export const cancelManualCookieReplacement = manualReplacement.cancel
+
+export const replaceManualPlatformCookie = (
+  platform: ManualCookiePlatform,
+  raw: string,
+  onInstalled?: (cookie: string) => void
+): Promise<ManualCookieResult> | undefined => {
+  const key = platform === 'tx' ? 'common.tx_cookie' : 'common.wy_cookie'
+  const previous = settingState.setting[key]
+  if (!raw.trim()) {
+    manualReplacement.cancel(platform)
+    if (!previous) return
+    updateSetting({ [key]: '' })
+    onInstalled?.('')
+    if (platform === 'wy') void checkPlatformAccount('wy')
+    return Promise.resolve('saved')
+  }
+
+  const cookie = platform === 'tx' ? normalizeQQCookie(raw) : sanitizeCookie(raw)
+  if (!cookie) {
+    manualReplacement.cancel(platform)
+    return Promise.resolve('invalid')
+  }
+  if (cookie === getCookie(platform)) {
+    manualReplacement.cancel(platform)
+    return
+  }
+
+  const handleAccountChange = (keys: Array<keyof LX.AppSetting>) => {
+    if (keys.includes(key) || (platform === 'tx' && keys.includes('common.tx_cookie_source')))
+      manualReplacement.cancel(platform)
+  }
+  const request = manualReplacement.begin(platform, cookie, {
+    async verify() {
+      await loadRecords()
+      if (platform === 'wy') {
+        return (await wyUser.getUserInfo(cookie, true)) as PlatformAccountProfile
+      }
+      const profile = await txUser.getUserInfo(cookie, 'manual')
+      return { name: profile.name, avatar: profile.avatar, userId: profile.uin }
+    },
+    isCurrent: () => settingState.setting[key] === previous,
+    isInvalid: (error) => platform === 'tx' ? error instanceof QQAuthenticationError : isExpiredError(error),
+    commit(profile: PlatformAccountProfile) {
+      if (platform === 'tx') writeQQCookie(cookie, '')
+      else updateSetting({ 'common.wy_cookie': cookie })
+      onInstalled?.(settingState.setting[key])
+
+      records[platform] = {
+        cookieHash: toMD5(getCookie(platform)),
+        status: 'valid',
+        profile,
+      }
+      void saveRecords()
+      emitUpdate()
+    },
+  })
+  if (!request) return
+
+  global.state_event.on('configUpdated', handleAccountChange)
+  return request.finally(() => global.state_event.off('configUpdated', handleAccountChange))
 }
 
 export const initPlatformAccounts = async () => {

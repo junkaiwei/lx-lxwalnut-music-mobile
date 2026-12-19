@@ -1,15 +1,19 @@
-import { memo, useEffect } from 'react'
+import { memo, useCallback, useEffect } from 'react'
 import { View } from 'react-native'
 import InputItem, { type InputItemProps } from '../../components/InputItem'
 import { useI18n } from '@/lang'
 import { useSettingValue } from '@/store/setting/hook'
-import { updateSetting } from '@/core/common'
+import settingState from '@/store/setting/state'
+import { cancelManualCookieReplacement, replaceManualPlatformCookie } from '@/core/platformAccount'
+import { handleManualCookieEdit } from './handleManualCookieEdit'
 import { createStyle, toast } from '@/utils/tools'
 import { log } from '@/utils/log'
 import CookieManager from '@react-native-cookies/cookies'
 import { clearCookiesByDomain } from '@/utils/cookies'
 
 const WY_DOMAIN = 'https://music.163.com'
+
+let nativeSyncQueue: Promise<void> | undefined
 
 const syncCookieToNative = async (cookie: string) => {
   try {
@@ -36,29 +40,30 @@ const syncCookieToNative = async (cookie: string) => {
   }
 }
 
+const enqueueNativeSync = (cookie: string) => {
+  const sync = async () => {
+    if (cookie === settingState.setting['common.wy_cookie']) await syncCookieToNative(cookie)
+  }
+  const pending = (nativeSyncQueue ? nativeSyncQueue.then(sync) : sync()).catch(() => {
+    log.error('ACCOUNT cookie_sync_failed platform=wy stage=sync_native')
+  })
+  nativeSyncQueue = pending
+  void pending.finally(() => {
+    if (nativeSyncQueue === pending) nativeSyncQueue = undefined
+  })
+}
+
 export default memo(() => {
   const t = useI18n()
   const cookie = useSettingValue('common.wy_cookie')
 
-  const setCookie = (val: string) => {
-    updateSetting({ 'common.wy_cookie': val })
-    void syncCookieToNative(val).catch((error) =>
-      log.error('ACCOUNT cookie_sync_failed platform=wy stage=sync_native reason=unknown', error)
-    )
-  }
-
-  const handleChanged: InputItemProps['onChanged'] = (text, callback) => {
-    callback(text)
-    setCookie(text)
-  }
+  const handleChanged: InputItemProps['onChanged'] = useCallback((text, restore) => {
+    handleManualCookieEdit('wy', replaceManualPlatformCookie('wy', text, enqueueNativeSync), restore)
+  }, [])
+  const onEdited = useCallback(() => cancelManualCookieReplacement('wy'), [])
 
   useEffect(() => {
-    const handleCookieSet = (cookie: string) => {
-      void syncCookieToNative(cookie).catch((error) =>
-        log.error('ACCOUNT cookie_sync_failed platform=wy stage=sync_native reason=unknown', error)
-      )
-    }
-
+    const handleCookieSet = () => enqueueNativeSync(settingState.setting['common.wy_cookie'])
     global.app_event.on('wy-cookie-set', handleCookieSet)
     return () => {
       global.app_event.off('wy-cookie-set', handleCookieSet)
@@ -71,6 +76,7 @@ export default memo(() => {
         value={cookie}
         label={t('setting_basic_wy_cookie')}
         onChanged={handleChanged}
+        onEdited={onEdited}
         placeholder={t('setting_basic_wy_cookie_placeholder')}
       />
     </View>
