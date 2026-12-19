@@ -8,6 +8,7 @@ import { createStyle, toast } from '@/utils/tools'
 import { log } from '@/utils/log'
 import CookieManager from '@react-native-cookies/cookies'
 import { clearCookiesByDomain } from '@/utils/cookies'
+import { normalizeWyCookie } from '@/utils/cookie'
 
 const WY_DOMAIN = 'https://music.163.com'
 
@@ -16,7 +17,7 @@ const syncCookieToNative = async (cookie: string) => {
     await clearCookiesByDomain(WY_DOMAIN)
 
     if (cookie) {
-      const cookiePairs = cookie.split(';').map((pair) => pair.trim())
+      const cookiePairs = normalizeWyCookie(cookie).split(';').map((pair) => pair.trim())
       await Promise.all(
         cookiePairs.map(async (pair) => {
           const [name, ...valueParts] = pair.split('=')

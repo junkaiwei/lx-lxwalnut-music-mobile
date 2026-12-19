@@ -3,10 +3,10 @@ import {
   capturePlaylistAccount,
   isCurrentPlaylistAccount,
 } from '@/core/platformPlaylistSession'
-import { sanitizeCookie } from '@/utils/cookie'
+import { normalizeWyCookie, sanitizeCookie } from '@/utils/cookie'
 import { httpFetch } from '../../request'
 import { weapi, eapi } from './utils/crypto'
-import { buildEapiHeader, forceOsxCookie } from './utils'
+import { buildEapiHeader, forceOsxCookie, readCookieField } from './utils'
 import { getWyUidCache, saveWyUidCache } from '@/utils/data'
 import { toMD5 } from '@/utils/tools'
 import { log } from '@/utils/log'
@@ -83,8 +83,9 @@ export default {
   async refreshLoginToken(cookie, force = false) {
     if (!cookie) return { success: false, reason: 'no cookie' }
     const account = capturePlaylistAccount('wy')
-    if (sanitizeCookie(account.cookie) !== sanitizeCookie(cookie))
-      return { success: false, reason: 'stale' }
+    const currentCookie = sanitizeCookie(account.cookie)
+    if (currentCookie !== sanitizeCookie(cookie)) return { success: false, reason: 'stale' }
+    cookie = currentCookie
     const REFRESH_INTERVAL = 1 * 60 * 60 * 1000
     if (!force && Date.now() - lastTokenRefreshAt < REFRESH_INTERVAL) {
       return { success: true, skipped: true }
@@ -116,15 +117,18 @@ export default {
       }
 
       const newCookie = result.musicU
-        ? cookie + '; MUSIC_U=' + result.musicU + (result.csrf ? '; __csrf=' + result.csrf : '')
-        : cookie
-      if (
-        result.musicU &&
-        !applyWyPlaylistSessionRotation(account, newCookie, () => {
-          global.app_event.emit('wy-cookie-set', newCookie)
-        })
-      )
-        return { success: false, reason: 'stale' }
+        ? normalizeWyCookie(account.cookie, { MUSIC_U: result.musicU, __csrf: result.csrf })
+        : account.cookie
+      if (result.musicU) {
+        if (readCookieField(newCookie, 'MUSIC_U') !== result.musicU)
+          return { success: false, reason: 'invalid renewed cookie' }
+        if (
+          !applyWyPlaylistSessionRotation(account, newCookie, () => {
+            global.app_event.emit('wy-cookie-set', newCookie)
+          })
+        )
+          return { success: false, reason: 'stale' }
+      }
       lastRefreshCookie = newCookie
       lastTokenRefreshAt = Date.now()
       if (!refreshTimer) {
