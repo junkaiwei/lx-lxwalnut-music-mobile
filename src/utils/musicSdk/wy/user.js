@@ -14,6 +14,7 @@ import { requestWyRenewal } from '@/utils/wyRenewal'
 import settingState from '@/store/setting/state'
 import { setWyVipType } from '@/store/user/action'
 import { extractAccountInfo } from '@/utils/accountInfo'
+import { fetchIsolatedProfile } from '../../request'
 
 let lastTokenRefreshAt = 0
 let wyLastAttemptAt = 0
@@ -43,10 +44,11 @@ const writeWithSession = async (account, send) => {
 }
 
 export default {
-  async getUserInfo(cookie) {
+  async getUserInfo(cookie, isolated = false) {
     if (!cookie) throw new Error('Cookie is required to get user info')
     const csrfToken = (cookie.match(/_csrf=([^(;|$)]+)/) || [])[1]
-    const { body, statusCode } = await httpFetch('https://music.163.com/weapi/nuser/account/get', {
+    const url = 'https://music.163.com/weapi/nuser/account/get'
+    const options = {
       method: 'post',
       headers: {
         'User-Agent':
@@ -56,8 +58,14 @@ export default {
         cookie,
       },
       form: weapi({ csrf_token: csrfToken || '' }),
-    }).promise
-    if (statusCode !== 200) {
+    }
+    const { body, statusCode } = await (isolated
+      ? fetchIsolatedProfile(url, options)
+      : httpFetch(url, options).promise)
+    if (isolated && (statusCode === 401 || body?.code === 301 || (body?.code === 200 && body.account === null))) {
+      throw new Error('登录已过期或Cookie无效')
+    }
+    if (statusCode !== 200 || (isolated && !body?.account?.id)) {
       throw new Error(`网易账号接口请求失败（HTTP ${statusCode}），请稍后重试`)
     }
     if (!body?.account) {
@@ -72,7 +80,7 @@ export default {
       throw new Error(`网易账号接口返回异常（code=${body?.code}），请稍后重试`)
     }
     const info = extractAccountInfo(body)
-    void this.refreshLoginToken(cookie)
+    if (!isolated) void this.refreshLoginToken(cookie)
     return {
       name: info.name || '网易云音乐用户',
       avatar: info.avatar,
