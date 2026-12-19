@@ -16,17 +16,6 @@ import { sanitizeCookieWithLog } from '@/utils/cookie'
  */
 let lastDetailFailReason = ''
 
-const detailCookie = (raw = '') => {
-  // Renewal appends MUSIC_U and __csrf; prefer that pair over the earlier copies.
-  const latest = new Map()
-  for (const field of raw.replace(/^\s*cookie\s*:\s*/i, '').split(/[\r\n\t\u2028\u2029；;&]+/)) {
-    const match = field.match(/^\s*(MUSIC_U|__csrf)\s*=\s*(\S+)\s*$/)
-    if (match) latest.set(match[1], `${match[1]}=${match[2]}`)
-  }
-  return sanitizeCookieWithLog([...latest.values(), raw.replace(/^\s*cookie\s*:\s*/i, '')].join('; '), 'wy/list')
-}
-
-
 export default {
   _requestObj_tags: null,
   _requestObj_hotTags: null,
@@ -101,8 +90,14 @@ export default {
       the body came back empty, JSON parsing failed, the fallback retried, and `try max num` surfaced.
       The login cookie from settings is now used as a fallback (sanitized), matching song detail.
     */
-    const effectiveCookie = cookie || detailCookie(settingState.setting['common.wy_cookie'] || '')
+    const effectiveCookie =
+      cookie || sanitizeCookieWithLog(settingState.setting['common.wy_cookie'], 'wy/list')
     const csrfToken = readCookieField(effectiveCookie, '__csrf') || readCookieField(effectiveCookie, '_csrf')
+    // Diagnostic: did this playlist open carry a login cookie? (Logcat filter `[WY][list]`)
+    console.log(
+      `[WY][list] detail_start id=${id} page=${page} cookie=${cookie ? `yes(len=${String(cookie).length})` : 'none'} try=${tryNum}`
+    )
+
     const headersBase = {
       'User-Agent':
         'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/108.0.0.0 Safari/537.36 Edg/108.0.1462.54',
