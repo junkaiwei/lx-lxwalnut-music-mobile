@@ -4,7 +4,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage'
 import { useEffect, useState } from 'react'
 import { AppState } from 'react-native'
 import settingState from '@/store/setting/state'
-import { sanitizeCookie, sanitizeCookieWithLog } from '@/utils/cookie'
+import { normalizeWyCookie, sanitizeCookie, sanitizeCookieWithLog } from '@/utils/cookie'
 import wyUser from '@/utils/musicSdk/wy/user'
 import { requestQQCredentialRenewal } from '@/utils/musicSdk/tx/login'
 import { fingerprintQQMusicKey, normalizeQQCookie, QQAuthenticationError, QQ_CHECK_INTERVAL, readQQCookie } from '@/utils/musicSdk/tx/qqCookie'
@@ -342,7 +342,7 @@ export const replaceManualPlatformCookie = (
     return Promise.resolve('saved')
   }
 
-  const cookie = platform === 'tx' ? normalizeQQCookie(raw) : sanitizeCookie(raw)
+  const cookie = platform === 'tx' ? normalizeQQCookie(raw) : sanitizeCookie(normalizeWyCookie(raw))
   if (!cookie) {
     manualReplacement.cancel(platform)
     return Promise.resolve('invalid')
