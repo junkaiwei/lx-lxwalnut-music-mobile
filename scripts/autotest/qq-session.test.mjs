@@ -442,7 +442,7 @@ const accountViewFixture = ({
     react: { useState: () => [0, () => {}], useEffect: (effect) => effects.push(effect) },
     'react-native': {},
     '@/store/setting/state': { setting },
-    '@/utils/cookie': { sanitizeCookie: (cookie) => cookie, sanitizeCookieWithLog: (cookie) => cookie },
+    '@/utils/cookie': load('src/utils/cookie.ts', {}),
     '@/utils/musicSdk/wy/user': { getUserInfo: verifyWy },
     '@/utils/musicSdk/tx/login': { requestQQCredentialRenewal: renewal ?? (async () => ({ result: 'ok', cookie: candidate })) },
     '@/utils/musicSdk/tx/qqCookie': txCookieModule,
@@ -519,6 +519,27 @@ test('manual NetEase leaves old Cookie untouched until verification, then schedu
   assert.deepEqual(nativeSync, [newCookie])
   assert.equal(q.savedWy(), newCookie)
 })
+
+for (const oldValid of [true, false]) {
+  test(`manual NetEase verifies and saves the newest pasted pair when the older pair is ${oldValid ? 'valid' : 'invalid'}`, async () => {
+    const previous = 'MUSIC_U=current; __csrf=current'
+    const older = 'MUSIC_U=older; __csrf=older; os=android'
+    const newest = 'MUSIC_U=newest; __csrf=newest; os=android'
+    const pasted = older + '; MUSIC_U=newest; __csrf=newest'
+    const checks = []
+    const installed = []
+    const q = accountViewFixture({ originalWy: previous, verifyWy: async (cookie, isolated) => {
+      checks.push([cookie, isolated])
+      if (cookie !== newest && !(oldValid && cookie === older)) throw new Error('Cookie 无效')
+      return { name: 'Verified NetEase', userId: '2' }
+    } })
+
+    assert.equal(await q.api.replaceManualPlatformCookie('wy', pasted, (cookie) => installed.push(cookie)), 'saved')
+    assert.deepEqual(checks, [[newest, true]])
+    assert.equal(q.savedWy(), newest)
+    assert.deepEqual(installed, [newest])
+  })
+}
 
 test('invalid or unavailable manual QQ results do not replace existing login', async () => {
   for (const [failure, result] of [[new QQAuthenticationError(), 'invalid'], [new Error('offline'), 'unavailable']]) {
