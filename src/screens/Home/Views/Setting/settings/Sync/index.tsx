@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { View } from 'react-native'
 import Text from '@/components/common/Text'
 import Section from '../../components/Section'
@@ -18,6 +18,11 @@ import { SvgIcon } from '@/components/common/SvgIcon'
 import { getSyncHost } from '@/utils/data'
 import { testConnection, resetClient } from '@/utils/webdav'
 import { manualDownloadBackup, manualUploadBackup } from '@/core/sync/webdavSync'
+import {
+  getCachedPlatformPlaylistPreferences,
+  restorePlatformPlaylistPreferences,
+  type CachedPlatformPlaylistPreferences,
+} from '@/core/sync/webdavPlaylistPreferences'
 import IsEnable from '@/screens/Home/Views/Setting/settings/Sync/IsEnable.tsx'
 
 export default memo(() => {
@@ -47,11 +52,61 @@ export default memo(() => {
   const [isTesting, setIsTesting] = useState(false)
   const [isUploading, setIsUploading] = useState(false)
   const [isDownloading, setIsDownloading] = useState(false)
+  const [isRestoringPreferences, setIsRestoringPreferences] = useState(false)
+  const restoringPreferencesRef = useRef(false)
+  const [desktopPreferences, setDesktopPreferences] = useState<CachedPlatformPlaylistPreferences | null>(null)
   const [host, setHost] = useState('')
 
   useEffect(() => {
     void getSyncHost().then(setHost)
   }, [])
+
+  useEffect(() => {
+    let current = true
+    setDesktopPreferences(null)
+    void getCachedPlatformPlaylistPreferences()
+      .then((snapshot) => {
+        if (current) {
+          setDesktopPreferences((previous) =>
+            previous && previous.restoredAt > (snapshot?.restoredAt ?? 0) ? previous : snapshot
+          )
+        }
+      })
+      .catch(() => {})
+    return () => { current = false }
+  }, [webdavUrl, webdavUsername, webdavPath])
+
+  const handleRestorePreferences = async () => {
+    if (restoringPreferencesRef.current) return
+    restoringPreferencesRef.current = true
+    setIsRestoringPreferences(true)
+    try {
+      const result = await restorePlatformPlaylistPreferences()
+      switch (result.status) {
+        case 'restored':
+          setDesktopPreferences(result.snapshot)
+          toast('已保存桌面歌单设置的只读副本')
+          break
+        case 'missing':
+          toast('未找到桌面歌单设置。请先在 LX-M 上传。')
+          break
+        case 'invalid':
+          toast('文件格式或版本不受支持，已保留本机原副本。')
+          break
+        case 'changed':
+          toast('WebDAV 配置已更改，请重试。')
+          break
+        case 'disabled':
+          toast('请先配置 WebDAV。')
+          break
+      }
+    } catch {
+      toast('读取桌面歌单设置失败，已保留本机原副本。')
+    } finally {
+      restoringPreferencesRef.current = false
+      setIsRestoringPreferences(false)
+    }
+  }
 
   const lastSyncTimeStr = useMemo(
     () => (lastSyncTime ? dateFormat(lastSyncTime, 'Y-M-D h:m:s') : '从未'),
@@ -233,6 +288,20 @@ export default memo(() => {
             {isDownloading ? '下载中...' : '下载所选'}
           </Button>
         </View>
+
+        <View style={styles.btnRow}>
+          <Button onPress={handleRestorePreferences} disabled={isRestoringPreferences || !webdavUrl || !webdavUsername}>
+            {isRestoringPreferences ? '读取中...' : '读取桌面歌单设置'}
+          </Button>
+        </View>
+        <Text style={styles.lastSyncText} size={12} color={theme['c-font-label']}>
+          仅保存只读副本，不会修改歌单或设置，也不会启用桌面的自动更新和回传。
+        </Text>
+        {desktopPreferences ? (
+          <Text style={styles.lastSyncText} size={12} color={theme['c-font-label']}>
+            {dateFormat(desktopPreferences.restoredAt, 'Y-M-D h:m:s')} 已保存 · {desktopPreferences.preferences.entries.length} 个歌单 · {Object.keys(desktopPreferences.preferences.selection).length} 个平台选择
+          </Text>
+        ) : null}
 
         <Text style={styles.lastSyncText} size={12} color={theme['c-font-label']}>
           上次 WebDAV 同步时间: {lastSyncTimeStr}
