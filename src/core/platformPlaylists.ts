@@ -158,16 +158,16 @@ const getQQCollectedPlaylists = async (isFresh: () => boolean) => {
   return [...collected.values()]
 }
 
-const refreshQQPlaylistGroup = (
-  account: PlaylistAccount,
-  collected: boolean
-) => {
+const refreshQQPlaylistGroup = (account: PlaylistAccount, collected: boolean) => {
   const read = collected ? 'qq-collected' : 'qq-created'
   return playlistRequests.refresh(
     'tx',
     account.version,
     () => isCurrentPlaylistAccount(account),
-    (isFresh) => collected ? getQQCollectedPlaylists(isFresh) : txUser.getUserPlaylists() as Promise<TxPlaylistInfo[]>,
+    (isFresh) =>
+      collected
+        ? getQQCollectedPlaylists(isFresh)
+        : (txUser.getUserPlaylists() as Promise<TxPlaylistInfo[]>),
     (result) => {
       const lists = result.map((p) => ({ ...p, id: 'tx__' + p.id, isCollected: collected }))
       const other = userState.tx_subscribed_playlists.filter((p) => p.isCollected !== collected)
@@ -230,28 +230,32 @@ export const refreshPlatformPlaylists = (
 }
 
 export const arePlatformPlaylistsReady = (account: PlaylistAccount, createdOnly = true) =>
-  Boolean(account.cookie) && isCurrentPlaylistAccount(account) && (
-    account.source === 'tx'
-      ? isLoaded(account, 'qq-created') && (createdOnly || isLoaded(account, 'qq-collected'))
-      : isLoaded(account, 'playlists')
-  )
+  Boolean(account.cookie) &&
+  isCurrentPlaylistAccount(account) &&
+  (account.source === 'tx'
+    ? isLoaded(account, 'qq-created') && (createdOnly || isLoaded(account, 'qq-collected'))
+    : isLoaded(account, 'playlists'))
 
 export const isOwnFavoriteList = (account: PlaylistAccount, listId?: string) => {
-  if (!listId?.startsWith(`${account.source}__`) || !arePlatformPlaylistsReady(account)) return false
+  if (!listId?.startsWith(`${account.source}__`) || !arePlatformPlaylistsReady(account))
+    return false
   const id = listId.slice(account.source.length + 2)
   switch (account.source) {
     case 'wy':
-      return userState.wy_subscribed_playlists.some((p) =>
-        String(p.id) === id && String(p.userId) === String(userState.wy_uid) &&
-        !p.subscribed && Number(p.specialType) === 5
+      return userState.wy_subscribed_playlists.some(
+        (p) =>
+          String(p.id) === id &&
+          String(p.userId) === String(userState.wy_uid) &&
+          !p.subscribed &&
+          Number(p.specialType) === 5
       )
     case 'tx':
-      return userState.tx_subscribed_playlists.some((p) =>
-        p.id.replace(/^tx__/, '') === id && Number(p.dirid) === 201 && !p.isCollected
+      return userState.tx_subscribed_playlists.some(
+        (p) => p.id.replace(/^tx__/, '') === id && Number(p.dirid) === 201 && !p.isCollected
       )
     case 'kg':
-      return userState.kg_subscribed_playlists.some((p) =>
-        (String(p.id) === id || String(p.listid) === id) && p.isFavorites && !p.isCollected
+      return userState.kg_subscribed_playlists.some(
+        (p) => (String(p.id) === id || String(p.listid) === id) && p.isFavorites && !p.isCollected
       )
   }
 }
@@ -285,24 +289,31 @@ export const refreshPlatformFavoriteSongs = (account: PlaylistAccount) => {
       }
       if (source === 'tx') {
         const seen = new Set<string>()
+        const size = 100
         let begin = 0
         let total: number | undefined
+        let expectMore = false
         while (isFresh()) {
-          const { list, hasMore, total: pageTotal } = await txUser.getFavSongs(begin, 100)
+          const { list, hasMore, total: pageTotal } = await txUser.getFavSongs(begin, size)
           if (total !== undefined && pageTotal !== undefined && pageTotal !== total)
             throw new Error('获取喜欢歌曲失败：读取时歌单发生变化')
           total ??= pageTotal
+          if (!list.length && (expectMore || (begin === 0 && total !== 0)))
+            throw new Error('获取喜欢歌曲失败：分页不完整')
           begin += list.length
           for (const song of list) seen.add(song.mid)
           if (seen.size !== begin || (total !== undefined && begin > total))
             throw new Error('获取喜欢歌曲失败：服务端返回了重复或不一致的结果')
-          if (!hasMore && (total === undefined || begin === total)) break
+          expectMore = hasMore === true || (total !== undefined && begin < total)
+          if (!expectMore && (total !== undefined || hasMore === false || list.length < size)) break
           if (!list.length) throw new Error('获取喜欢歌曲失败：分页不完整')
         }
         return [...seen]
       }
 
-      const favorite = userState.kg_subscribed_playlists.find((p) => p.isFavorites && !p.isCollected)
+      const favorite = userState.kg_subscribed_playlists.find(
+        (p) => p.isFavorites && !p.isCollected
+      )
       const files = new Map<string, number>()
       if (favorite) {
         const size = 500
@@ -324,7 +335,10 @@ export const refreshPlatformFavoriteSongs = (account: PlaylistAccount) => {
           if (list.length < size) break
         }
       }
-      return { ids, fileIds: favorite && { accountVersion: version, listId: String(favorite.id), ids: files } }
+      return {
+        ids,
+        fileIds: favorite && { accountVersion: version, listId: String(favorite.id), ids: files },
+      }
     },
     (result) => {
       const list = Array.isArray(result) ? result : result.ids
@@ -355,7 +369,9 @@ export const refreshPlatformFavoriteSongs = (account: PlaylistAccount) => {
     'likes'
   )
   if (!initial) return task
-  initial.task = task.finally(() => { initial.task = undefined })
+  initial.task = task.finally(() => {
+    initial.task = undefined
+  })
   return initial.task
 }
 
@@ -478,17 +494,21 @@ export const commitPlatformTracksWrite = (
   account: PlaylistAccount,
   isLikes: boolean,
   apply?: () => void,
-  { likes, likesStateIncomplete = false }: { likes?: LikesDelta; likesStateIncomplete?: boolean } = {}
-) => commitPlatformWrite(
-  account,
-  isLikes && likesStateIncomplete ? ['playlists', 'likes'] : 'playlists',
-  () => {
-    if (isLikes && likesStateIncomplete) loaded.get(account.source)?.delete('likes')
-    if (isLikes && likes?.ids.length) applyLikedSongs(account, likes)
-    apply?.()
-    global.app_event.playlist_tracks_committed(account.source, account.version)
-  }
-)
+  {
+    likes,
+    likesStateIncomplete = false,
+  }: { likes?: LikesDelta; likesStateIncomplete?: boolean } = {}
+) =>
+  commitPlatformWrite(
+    account,
+    isLikes && likesStateIncomplete ? ['playlists', 'likes'] : 'playlists',
+    () => {
+      if (isLikes && likesStateIncomplete) loaded.get(account.source)?.delete('likes')
+      if (isLikes && likes?.ids.length) applyLikedSongs(account, likes)
+      apply?.()
+      global.app_event.playlist_tracks_committed(account.source, account.version)
+    }
+  )
 
 export const removePlatformPlaylistFromStore = (
   source: PlaylistPlatform,

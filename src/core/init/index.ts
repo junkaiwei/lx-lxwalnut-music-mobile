@@ -5,6 +5,8 @@ import { showPactModal } from '@/navigation'
 import initTheme from './theme'
 import dataInit from './dataInit'
 import initSync from './sync'
+import { triggerHomeWebDAVSync } from '@/core/sync/webdavSync'
+import { waitForStartupCookieSync } from '@/core/platformAccount'
 import initCommonState from './common'
 import initUiMode from './uiMode'
 import { initDeeplink } from './deeplink'
@@ -22,6 +24,7 @@ import { searchLog, playerLog } from '@/utils/log'
 import { fixCorruptedSourceFields } from '@/config/migrate'
 
 let isFirstPush = true
+let webdavStarted = false
 const handlePushedHomeScreen = async () => {
   await cheatTip()
   if (settingState.setting['common.isAgreePact']) {
@@ -34,6 +37,10 @@ const handlePushedHomeScreen = async () => {
     showPactModal()
   }
 
+  if (!webdavStarted) {
+    webdavStarted = true
+    void Promise.resolve(waitForStartupCookieSync()).then(triggerHomeWebDAVSync)
+  }
   setTimeout(() => {
     void initSync(settingState.setting)
     bootLog('Sync service started with a delay.')
@@ -72,24 +79,26 @@ export default async () => {
   bootLog('Initing...')
   commonActions.setFontSize(global.lx.fontSize)
   bootLog('Font size changed.')
+  await initUiMode()
+  const {
+    shouldLockLandscape,
+    applyLandscapeOrientation,
+  } = require('@/utils/landscape') as {
+    shouldLockLandscape: () => boolean
+    applyLandscapeOrientation: () => boolean
+  }
+  applyLandscapeOrientation()
   const { Navigation } = require('react-native-navigation')
-  const lockLandscape = setting['common.lockLandscape']
-  const { setScreenOrientation } = require('@/utils/nativeModules/utils')
-  setScreenOrientation(lockLandscape ? 'landscape' : 'auto')
   Navigation.setDefaultOptions({
     layout: {
-      orientation: ['portrait', 'landscape'],
+      orientation: shouldLockLandscape() ? ['landscape'] : [],
     },
   })
 
-  const keepStatusbarHeight =
-    setting['common.alwaysKeepStatusbarHeight'] || setting['common.hideStatusBar']
-  if (keepStatusbarHeight) {
-    setStatusbarHeight(StatusBar.currentHeight ?? 0)
-  }
+  setStatusbarHeight(StatusBar.currentHeight ?? 0)
   bootLog('Statusbar height restored.')
 
-  await Promise.all([initTheme(setting), initUiMode()])
+  await initTheme(setting)
   if (restored && setting['player.startupAutoPlay']) startForegroundAutoPlay()
   await dataInit(setting)
   bootLog('Data inited.')

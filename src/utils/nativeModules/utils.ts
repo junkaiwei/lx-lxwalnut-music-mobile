@@ -25,6 +25,72 @@ export const getWIFIIPV4Address = UtilsModule.getWIFIIPV4Address as () => Promis
 
 export const getUiMode = UtilsModule.getUiMode as () => Promise<number>
 
+export interface DisplayEnvironment {
+  uiMode: number
+  carMode: boolean
+  deskMode: boolean
+  automotive: boolean
+  externalDisplay: boolean
+  onExternalDisplay: boolean
+  extraDisplay: boolean
+  systemLandscape: boolean
+  largeScreen: boolean
+  displayCount: number
+  smallestScreenWidthDp: number
+  widthDp: number
+  heightDp: number
+}
+
+const DEFAULT_DISPLAY_ENVIRONMENT: DisplayEnvironment = {
+  uiMode: 1,
+  carMode: false,
+  deskMode: false,
+  automotive: false,
+  externalDisplay: false,
+  onExternalDisplay: false,
+  extraDisplay: false,
+  systemLandscape: false,
+  largeScreen: false,
+  displayCount: 0,
+  smallestScreenWidthDp: 0,
+  widthDp: 0,
+  heightDp: 0,
+}
+
+export const getDisplayEnvironment = async (): Promise<DisplayEnvironment> => {
+  const fn = (UtilsModule as unknown as Record<string, unknown>).getDisplayEnvironment as
+    | (() => Promise<DisplayEnvironment>)
+    | undefined
+  if (typeof fn !== 'function') return DEFAULT_DISPLAY_ENVIRONMENT
+  try {
+    const env = await fn()
+    return { ...DEFAULT_DISPLAY_ENVIRONMENT, ...(env ?? {}) }
+  } catch {
+    return DEFAULT_DISPLAY_ENVIRONMENT
+  }
+}
+
+export interface DisplayEnvironmentChangeEvent {
+  reason: string
+  timestamp: number
+}
+
+export const onDisplayEnvironmentChange = (
+  handler: (event: DisplayEnvironmentChangeEvent) => void
+): (() => void) => {
+  const hasEmitter =
+    typeof (UtilsModule as unknown as Record<string, unknown>).addListener === 'function'
+  if (!hasEmitter) return () => {}
+  const eventEmitter = new NativeEventEmitter(UtilsModule)
+  const eventListener = eventEmitter.addListener('display-environment-changed', (event) => {
+    handler(event as DisplayEnvironmentChangeEvent)
+  })
+
+  return () => {
+    eventListener.remove()
+  }
+}
+
 export const startProxyServer = UtilsModule.startProxyServer as (port: number) => Promise<number>
 export const stopProxyServer = UtilsModule.stopProxyServer as () => Promise<void>
 export const activateProxySession = async (
@@ -195,6 +261,12 @@ export const setSystemBarsVisibility = (
   statusBarHidden: boolean
 ): void => {
   UtilsModule.setSystemBarsVisibility(navigationBarHidden, statusBarHidden)
+}
+
+/** 沉浸式全屏开关。原生侧会写入 SharedPreferences 供冷启动时 MainActivity 读取。 */
+export const setImmersiveFullscreen = (enabled: boolean): void => {
+  if (typeof UtilsModule.setImmersiveFullscreen !== 'function') return
+  UtilsModule.setImmersiveFullscreen(enabled)
 }
 
 export const setStartupThemeMode = (mode: 'system' | 'dark' | 'light'): void => {

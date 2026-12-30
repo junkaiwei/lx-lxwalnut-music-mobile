@@ -101,8 +101,7 @@ export const useIsWyLiked = (songId: string | number) => {
 
 export const useIsTxLiked = (track?: QQTrackInput | null, inOwnFavorites = false) => {
   const { songId, songMid } = resolveQQTrack(track)
-  const isTrackLiked = () =>
-    getQQHeartDisplay({ songId, songmid: songMid }, inOwnFavorites)
+  const isTrackLiked = () => getQQHeartDisplay({ songId, songmid: songMid }, inOwnFavorites)
   const [isLiked, setIsLiked] = useState(isTrackLiked)
 
   useEffect(() => {

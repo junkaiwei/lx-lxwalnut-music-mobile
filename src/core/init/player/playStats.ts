@@ -1,15 +1,19 @@
 import { AppState } from 'react-native'
+import BackgroundTimer from 'react-native-background-timer'
 import playerState from '@/store/player/state'
 import settingState from '@/store/setting/state'
+import { getPosition } from '@/plugins/player'
 import { isOneDriveMusicInfo } from '@/core/oneDrive/utils'
 import {
   addPlayStatsItem,
   flushPlayStats,
+  finishPlayStatsItem,
   loadPlayStats,
   markPlayStatsDirty,
 } from '@/core/player/playStatsStore'
 
-const MAX_FRAME_DELTA_MS = 5000
+const TICK_MS = 1000
+const MAX_POSITION_DELTA_SEC = 30
 
 const MODE_ENABLE_KEY: Record<LX.Player.PlayMode, keyof LX.AppSetting> = {
   online: 'playStats.enableOnline',
@@ -35,10 +39,13 @@ let currentMusicInfo: LX.Music.MusicInfo | null = null
 let recordedItem: LX.Player.PlayStatsItem | null = null
 let isRecorded = false
 let accumulatedMs = 0
-let lastTickMs = 0
+let lastPositionSec = -1
 let isPlaying = false
 let thresholdMs = getThresholdMs()
 let currentMode: LX.Player.PlayMode = 'online'
+let statsTimer: number | null = null
+let tickPending = false
+let sessionId = 0
 
 const statsFingerprint = (musicInfo: LX.Music.MusicInfo) => {
   const norm = (s: string) => s.trim().toLowerCase().replace(/\s+/g, ' ')
@@ -47,13 +54,14 @@ const statsFingerprint = (musicInfo: LX.Music.MusicInfo) => {
 }
 
 const finalizeSession = () => {
-  if (recordedItem) markPlayStatsDirty()
+  if (recordedItem) finishPlayStatsItem(recordedItem)
   recordedItem = null
   currentMusicInfo = null
   currentMode = 'online'
   isRecorded = false
   accumulatedMs = 0
-  lastTickMs = 0
+  lastPositionSec = -1
+  sessionId++
 }
 
 const handleMusicToggled = () => {
@@ -79,55 +87,93 @@ const handleMusicToggled = () => {
   currentMusicInfo = musicInfo
   currentMode = resolveMode(musicInfo)
   thresholdMs = getThresholdMs()
+  lastPositionSec = -1
+  if (isPlaying) startStatsTimer()
 }
 
 const handlePlayStateChanged = (state: boolean) => {
   isPlaying = state
-  if (!state && recordedItem) {
-    markPlayStatsDirty()
-    void flushPlayStats()
+  if (state) {
+    startStatsTimer()
+  } else {
+    stopStatsTimer()
+    if (recordedItem) {
+      markPlayStatsDirty(recordedItem)
+      void flushPlayStats()
+    }
   }
 }
 
-const handlePlayProgressChanged = () => {
-  if (!isPlaying || !currentMusicInfo) return
-  if (!modeEnabled(currentMode)) return
-  const now = Date.now()
-  if (lastTickMs === 0) {
-    lastTickMs = now
-    return
-  }
-  const delta = now - lastTickMs
-  lastTickMs = now
-  if (delta <= 0 || delta > MAX_FRAME_DELTA_MS) return
-  accumulatedMs += delta
+const handleSeek = () => {
+  lastPositionSec = -1
+}
 
-  if (!isRecorded && accumulatedMs >= thresholdMs) {
-    isRecorded = true
-    const playedAt = Date.now()
-    const item: LX.Player.PlayStatsItem = {
-      id: `${currentMusicInfo.id}_${playedAt}_${Math.random().toString(36).slice(2, 8)}`,
-      musicId: currentMusicInfo.id,
-      source: currentMusicInfo.source,
-      mode: currentMode,
-      playedAt,
-      playTime: Math.floor(accumulatedMs / 1000),
-      maxTime: Math.floor(playerState.progress.maxPlayTime || 0),
-      quality: playerState.playQuality ?? null,
-      name: currentMusicInfo.name,
-      singer: currentMusicInfo.singer,
-      album:
-        'meta' in currentMusicInfo && currentMusicInfo.meta
-          ? (currentMusicInfo.meta.albumName ?? '')
-          : '',
-      fingerprint: statsFingerprint(currentMusicInfo),
-      musicInfo: currentMusicInfo,
+const tick = async () => {
+  if (!isPlaying || !currentMusicInfo || !modeEnabled(currentMode)) return
+  if (tickPending) return
+  tickPending = true
+  const activeSession = sessionId
+  try {
+    const position = await getPosition()
+    tickPending = false
+    if (activeSession !== sessionId) return
+    if (!isPlaying || !currentMusicInfo) return
+    if (typeof position !== 'number' || !isFinite(position) || position < 0) return
+
+    if (lastPositionSec < 0) {
+      lastPositionSec = position
+      return
     }
-    recordedItem = addPlayStatsItem(item)
-  } else if (isRecorded && recordedItem) {
-    recordedItem.playTime = Math.floor(accumulatedMs / 1000)
-    markPlayStatsDirty()
+    const deltaSec = position - lastPositionSec
+    lastPositionSec = position
+    if (deltaSec <= 0 || deltaSec > MAX_POSITION_DELTA_SEC) return
+
+    const musicInfo = currentMusicInfo
+    accumulatedMs += deltaSec * 1000
+    if (!isRecorded && accumulatedMs >= thresholdMs) {
+      isRecorded = true
+      const playedAt = Date.now()
+      const item: LX.Player.PlayStatsItem = {
+        id: `${musicInfo.id}_${playedAt}_${Math.random().toString(36).slice(2, 8)}`,
+        musicId: musicInfo.id,
+        source: musicInfo.source,
+        mode: currentMode,
+        playedAt,
+        playTime: Math.floor(accumulatedMs / 1000),
+        maxTime: Math.floor(playerState.progress.maxPlayTime || 0),
+        quality: playerState.playQuality ?? null,
+        name: musicInfo.name,
+        singer: musicInfo.singer,
+        album:
+          'meta' in musicInfo && musicInfo.meta ? (musicInfo.meta.albumName ?? '') : '',
+        fingerprint: statsFingerprint(musicInfo),
+        musicInfo,
+      }
+      recordedItem = item
+      const savedItem = await addPlayStatsItem(item)
+      if (activeSession === sessionId) recordedItem = savedItem
+      else if (savedItem) finishPlayStatsItem(savedItem)
+    } else if (isRecorded && recordedItem) {
+      recordedItem.playTime = Math.max(recordedItem.playTime, Math.floor(accumulatedMs / 1000))
+      markPlayStatsDirty(recordedItem)
+    }
+  } catch {
+    tickPending = false
   }
+}
+
+const startStatsTimer = () => {
+  if (statsTimer != null) return
+  statsTimer = BackgroundTimer.setInterval(() => {
+    void tick()
+  }, TICK_MS)
+  void tick()
+}
+
+const stopStatsTimer = () => {
+  if (statsTimer == null) return
+  BackgroundTimer.clearInterval(statsTimer)
+  statsTimer = null
 }
 
 export default async () => {
@@ -135,11 +181,11 @@ export default async () => {
 
   global.app_event.on('musicToggled', handleMusicToggled)
   global.state_event.on('playStateChanged', handlePlayStateChanged)
-  global.state_event.on('playProgressChanged', handlePlayProgressChanged)
+  global.app_event.on('setProgress', handleSeek)
 
   AppState.addEventListener('change', (next) => {
     if (next === 'background' && recordedItem) {
-      markPlayStatsDirty()
+      markPlayStatsDirty(recordedItem)
       void flushPlayStats()
     }
   })
@@ -169,5 +215,5 @@ export const recordExternalPlay = async (
     fingerprint: statsFingerprint(musicInfo),
     musicInfo,
   }
-  addPlayStatsItem(item)
+  await addPlayStatsItem(item, false)
 }

@@ -53,6 +53,9 @@ export default (setting: any): Partial<LX.AppSetting> => {
   if (typeof setting['common.hideStatusBar'] !== 'boolean') {
     setting['common.hideStatusBar'] = setting['common.hideNavigationBar'] === true
   }
+  if (typeof setting['common.immersiveFullscreen'] !== 'boolean') {
+    setting['common.immersiveFullscreen'] = true
+  }
 
   return setting
 }

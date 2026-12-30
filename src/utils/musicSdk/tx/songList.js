@@ -107,7 +107,9 @@ const collectAllDissSongs = async (data, { id, signed, session, fetchPage }) => 
 const isEmptyDiss = (data) => {
   const page = parseQQDissPage(data, 0)
   return (
-    page?.total === 0 && page.list.length === 0 && !page.hasMore &&
+    page?.total === 0 &&
+    page.list.length === 0 &&
+    !page.hasMore &&
     (data.retCode == null || data.retCode === 0)
   )
 }
@@ -314,7 +316,14 @@ export default {
 
     id = await this.getListId(id)
     const signed = Boolean(credential && !hasSkey)
-    const body = await requestDiss({ id, begin: 0, num: 999999, signed, session, cookie: cookie || '' })
+    const body = await requestDiss({
+      id,
+      begin: 0,
+      num: 999999,
+      signed,
+      session,
+      cookie: cookie || '',
+    })
     const { data, songs, total } = await collectAllDissSongs(body?.req_0?.data, {
       id,
       signed,
@@ -414,7 +423,11 @@ export default {
     const body = await fetchPage(0)
     if (body?.code !== this.successCode) return this.getListDetail2(id, tryNum + 1, session)
     if (body.req_1?.code !== this.successCode) throw new Error('获取QQ歌单详情失败')
-    const { data: result, songs, total } = await collectAllDissSongs(body.req_1.data, {
+    const {
+      data: result,
+      songs,
+      total,
+    } = await collectAllDissSongs(body.req_1.data, {
       id,
       session,
       fetchPage: async (begin) => {

@@ -2,7 +2,14 @@ import forge from 'node-forge'
 import { zzcSign } from './utils/crypto'
 import { httpFetch } from '@/utils/request'
 import { log, devLog, txLog } from '@/utils/log'
-import { fingerprintQQMusicKey, mergeQQCookie, normalizeQQAccountId, parseQQCookieCredential } from './qqCookie'
+import {
+  fingerprintQQMusicKey,
+  mergeQQCookie,
+  normalizeQQAccountId,
+  parseQQCookieCredential,
+  qqServerEpoch,
+  qqExpiryFromLifetime,
+} from './qqCookie'
 import { postQQAuth } from './qqAuthRequest'
 import type { QQRenewal } from './qqSession'
 export { parseQQCookieCredential } from './qqCookie'
@@ -367,7 +374,10 @@ export const requestQQCredentialRenewal = async (cookie: string): Promise<QQRene
       },
     }
     // QQ expects numeric IDs on the wire, but a Number conversion can round long IDs.
-    const requestBody = JSON.stringify(payload).replace(/"(uin|musicid)":0/g, (_, field) => `"${field}":${decimalId}`)
+    const requestBody = JSON.stringify(payload).replace(
+      /"(uin|musicid)":0/g,
+      (_, field) => `"${field}":${decimalId}`
+    )
     const { statusCode, body } = await postQQAuth(cookie, requestBody)
     if (statusCode === 200 && body?.code === 0) envelope = body.req_0
     else if (statusCode === 200 && typeof body?.code === 'number') envelope = { code: body.code }
@@ -402,29 +412,48 @@ export const requestQQCredentialRenewal = async (cookie: string): Promise<QQRene
     'qq_refresh_reply',
     `status=${code === 0 && nextKey ? 'key_received' : code != null && code !== 0 ? 'rejected' : 'unknown'} login=${kind} code=${code ?? '-'} old_key=${fingerprintQQMusicKey(musickey)} received_key=${fingerprintQQMusicKey(nextKey)} elapsed_ms=${Date.now() - start}`
   )
-  if (code !== 0 || !nextKey || /[;\u0000-\u001f\u007f]/.test(nextKey) ||
-      /^(?:0|null|undefined|false)$/i.test(nextKey)) {
+  if (
+    code !== 0 ||
+    !nextKey ||
+    /[;\u0000-\u001f\u007f]/.test(nextKey) ||
+    /^(?:0|null|undefined|false)$/i.test(nextKey)
+  ) {
     const rejected = webRefresh ? typeof code === 'number' && code !== 0 : code === 1000
     return { result: rejected ? 'rejected' : 'unknown' }
   }
   const returnedId = data.str_musicid ?? data.musicid
-  if (returnedId != null && (
-    (typeof returnedId !== 'string' && !Number.isSafeInteger(returnedId)) ||
-    normalizeQQAccountId(String(returnedId).trim()) !== decimalId
-  )) return { result: 'unknown' }
-  if (webRefresh && typeof data.openid === 'string' && data.openid &&
-      data.openid !== get('psrf_qqopenid')) return { result: 'unknown' }
+  if (
+    returnedId != null &&
+    ((typeof returnedId !== 'string' && !Number.isSafeInteger(returnedId)) ||
+      normalizeQQAccountId(String(returnedId).trim()) !== decimalId)
+  )
+    return { result: 'unknown' }
+  if (
+    webRefresh &&
+    typeof data.openid === 'string' &&
+    data.openid &&
+    data.openid !== get('psrf_qqopenid')
+  )
+    return { result: 'unknown' }
 
-  const createdAt = Number(data.musickeyCreateTime) || Math.floor(Date.now() / 1000)
   const validFor = Number(data.keyExpiresIn ?? data.key_expires_in)
+  // A web cookie is shared across devices: never synthesize a service timestamp from this device.
+  const createdAt = webRefresh
+    ? (qqServerEpoch(String(data.musickeyCreateTime ?? '')) ?? 0) / 1000
+    : Number(data.musickeyCreateTime) || Math.floor(Date.now() / 1000)
+  const webLifetime = Number.isInteger(validFor) && Number.isSafeInteger(validFor * 1000) && validFor > 0 ? validFor : 0
+  const serviceExpiry = webRefresh ? qqExpiryFromLifetime(createdAt * 1000, webLifetime * 1000) : undefined
+  const webExpiresAt = serviceExpiry && qqServerEpoch(String(serviceExpiry / 1000)) ? String(serviceExpiry / 1000) : null
   const nonEmpty = (value: unknown) => (typeof value === 'string' ? value : '')
   const updated = mergeQQCookie(cookie, {
     qqmusic_key: nextKey,
     qm_keyst: nextKey,
     euin: nonEmpty(data.encryptUin),
-    psrf_musickey_createtime: String(createdAt),
-    psrf_musickey_expiresAt: validFor > 0 ? String(createdAt + validFor) : null,
-    key_expires_in: null,
+    psrf_musickey_createtime: !webRefresh || createdAt > 0 ? String(createdAt) : null,
+    psrf_musickey_expiresAt: webRefresh
+      ? webExpiresAt
+      : validFor > 0 ? String(createdAt + validFor) : null,
+    key_expires_in: webRefresh && !webExpiresAt && webLifetime ? String(webLifetime) : null,
     keyExpiresIn: null,
     ...(webRefresh
       ? {

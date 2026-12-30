@@ -41,12 +41,11 @@ import {
 } from '@/utils/musicSdk/kg/utils/api'
 import { openMvFromMusicInfo } from '@/core/mv'
 import { useI18n } from '@/lang'
-import {
-  updateWySubscribedPlaylistTrackCount,
-} from '@/store/user/action.ts'
+import { updateWySubscribedPlaylistTrackCount } from '@/store/user/action.ts'
 import { publishPlaylistTrackChanges } from '@/core/playlistTrackChanges'
 import commonState from '@/store/common/state'
 import songlistState from '@/store/songlist/state'
+import listState from '@/store/list/state'
 import { useSettingValue } from '@/store/setting/hook.ts'
 import SimilarSongsModal, { type SimilarSongsModalType } from '@/components/SimilarSongsModal'
 import { SelectionUiContext, type SelectionUi } from '@/components/Selection/SelectionContext'
@@ -89,6 +88,7 @@ export interface OnlineListProps {
    * list is pulled first (shared `ensureFullList`) and then everything is selected.
    */
   onEnsureAll?: () => Promise<LX.Music.MusicInfoOnline[] | null | undefined>
+  onRemoveMusic?: (ids: string[]) => void | Promise<void>
 }
 
 export interface OnlineListType {
@@ -131,6 +131,7 @@ export default forwardRef<OnlineListType, OnlineListProps>(
       cardStyle,
       selectionActionsInHeader = false,
       onEnsureAll,
+      onRemoveMusic,
       onChangePosition,
       onToggleSource,
     },
@@ -195,15 +196,17 @@ export default forwardRef<OnlineListType, OnlineListProps>(
     favoriteRemovedRef.current = onFavoriteRemoved
     const handleHeart = useCallback((item: LX.Music.MusicInfoOnline) => {
       const target = heartListRef.current
-      const write = item.source === 'wy'
-        ? handleLikeMusic(item, target)
-        : item.source === 'tx'
-          ? handleTxLikeMusic(item, target)
-          : item.source === 'kg'
-            ? handleKgLikeMusic(item, target)
-            : undefined
+      const write =
+        item.source === 'wy'
+          ? handleLikeMusic(item, target)
+          : item.source === 'tx'
+            ? handleTxLikeMusic(item, target)
+            : item.source === 'kg'
+              ? handleKgLikeMusic(item, target)
+              : undefined
       void write?.then((removedFromFavorites) => {
-        if (removedFromFavorites && target === heartListRef.current) favoriteRemovedRef.current?.(item)
+        if (removedFromFavorites && target === heartListRef.current)
+          favoriteRemovedRef.current?.(item)
       })
     }, [])
 
@@ -281,6 +284,19 @@ export default forwardRef<OnlineListType, OnlineListProps>(
       }
     }
 
+    const canMove = useLocalData && !!listId && listState.allList.some(({ id }) => id === listId)
+    const openMoveModal = (
+      musicInfo: LX.Music.MusicInfoOnline,
+      selectedList: LX.Music.MusicInfoOnline[]
+    ) => {
+      if (!useLocalData || !listId || !listState.allList.some(({ id }) => id === listId)) return
+      if (selectedList.length) {
+        listMusicMultiAddRef.current?.show({ selectedList, listId, isMove: true })
+      } else {
+        listMusicAddRef.current?.show({ musicInfo, listId, isMove: true })
+      }
+    }
+
     const handleShowArtist = (info: SelectInfo) => {
       const componentId =
         componentId_raw ?? commonState.componentIds[commonState.componentIds.length - 1]?.id!
@@ -297,9 +313,21 @@ export default forwardRef<OnlineListType, OnlineListProps>(
     }, [])
     const handleRemoveMusic = useCallback(
       (info: SelectInfo) => {
-        if (!listId) return
-
         const musicInfos = info.selectedList.length ? info.selectedList : [info.musicInfo]
+
+        if (onRemoveMusic) {
+          const ids = musicInfos.map((m) => m.id)
+          void Promise.resolve(onRemoveMusic(ids))
+            .then(() => {
+              toast(t('list_edit_action_tip_remove_success'))
+              hancelExitSelect()
+            })
+            .catch((err) => {
+              toast('移除失败: ' + (err?.message ?? err))
+            })
+          return
+        }
+        if (!listId) return
 
         if (useLocalData) {
           const localListId = songlistState.listDetailInfo.id
@@ -328,14 +356,24 @@ export default forwardRef<OnlineListType, OnlineListProps>(
             .then(() => {
               const likes = isOwnFavoriteList(account, listId)
               if (
-                !commitPlatformTracksWrite(account, likes, () => {
-                  updateWySubscribedPlaylistTrackCount(playlistId, -songIds.length)
-                }, { likes: { ids: songIds, liked: false } })
+                !commitPlatformTracksWrite(
+                  account,
+                  likes,
+                  () => {
+                    updateWySubscribedPlaylistTrackCount(playlistId, -songIds.length)
+                  },
+                  { likes: { ids: songIds, liked: false } }
+                )
               )
                 return
               toast(t('list_edit_action_tip_remove_success'))
 
-              publishPlaylistTrackChanges({ source: 'wy', listId: playlistId, likes, removed: musicInfos })
+              publishPlaylistTrackChanges({
+                source: 'wy',
+                listId: playlistId,
+                likes,
+                removed: musicInfos,
+              })
               hancelExitSelect()
             })
             .catch((err) => {
@@ -354,8 +392,8 @@ export default forwardRef<OnlineListType, OnlineListProps>(
               const likes = result.isLikedPlaylist
               if (
                 !commitPlatformTracksWrite(account, likes, undefined, {
-                likes: { ids: result.confirmedIds, liked: false },
-              })
+                  likes: { ids: result.confirmedIds, liked: false },
+                })
               )
                 return
               if (result.failedCount) {
@@ -366,7 +404,9 @@ export default forwardRef<OnlineListType, OnlineListProps>(
 
               const confirmed = new Set<string>(result.confirmedIds)
               publishPlaylistTrackChanges({
-                source: 'tx', listId: playlistId, likes,
+                source: 'tx',
+                listId: playlistId,
+                likes,
                 removed: musicInfos.filter((music) => confirmed.has(getQQLikedSongKey(music))),
               })
               hancelExitSelect()
@@ -411,8 +451,11 @@ export default forwardRef<OnlineListType, OnlineListProps>(
                 toast('找不到对应的歌曲')
                 return
               }
-              return removeKgSongsFromPlaylist(kgCookie, numericListId, selected.map(({ fileId }) => fileId))
-                .then((result) => ({ result, selected, ids: selected.map(({ likeId }) => likeId) }))
+              return removeKgSongsFromPlaylist(
+                kgCookie,
+                numericListId,
+                selected.map(({ fileId }) => fileId)
+              ).then((result) => ({ result, selected, ids: selected.map(({ likeId }) => likeId) }))
             })
             .then((reply) => {
               if (!reply || !isCurrentPlaylistAccount(account)) return
@@ -425,12 +468,17 @@ export default forwardRef<OnlineListType, OnlineListProps>(
                   })
                 )
                   return
-                toast(ids.length === musicInfos.length
-                  ? t('list_edit_action_tip_remove_success')
-                  : `已移除 ${ids.length} 首，另有 ${musicInfos.length - ids.length} 首未确认移除`)
+                toast(
+                  ids.length === musicInfos.length
+                    ? t('list_edit_action_tip_remove_success')
+                    : `已移除 ${ids.length} 首，另有 ${musicInfos.length - ids.length} 首未确认移除`
+                )
 
                 publishPlaylistTrackChanges({
-                  source: 'kg', listId: playlistId, likes, removed: selected.map(({ music }) => music),
+                  source: 'kg',
+                  listId: playlistId,
+                  likes,
+                  removed: selected.map(({ music }) => music),
                 })
                 hancelExitSelect()
               } else {
@@ -454,7 +502,7 @@ export default forwardRef<OnlineListType, OnlineListProps>(
           toast('不支持的操作')
         }
       },
-      [listId, hancelExitSelect, t, kgCookie, useLocalData]
+      [listId, hancelExitSelect, t, kgCookie, useLocalData, onRemoveMusic]
     )
 
     const selectedListForActions = getSelectedList()
@@ -489,6 +537,14 @@ export default forwardRef<OnlineListType, OnlineListProps>(
             listId: '',
             isMove: false,
           })
+        },
+      },
+      {
+        key: 'move',
+        label: t('move_to'),
+        hidden: !hasSelection || !canMove,
+        onPress: () => {
+          if (hasSelection) openMoveModal(selectedListForActions[0], selectedListForActions)
         },
       },
       {
@@ -598,6 +654,9 @@ export default forwardRef<OnlineListType, OnlineListProps>(
               handleShare(info.musicInfo)
             }}
             onAdd={handleAddMusic}
+            onMove={
+              canMove ? (info) => openMoveModal(info.musicInfo, info.selectedList) : undefined
+            }
             onRemove={handleRemoveMusic}
             onArtistDetail={handleShowArtist}
             onAlbumDetail={handleShowAlbum}

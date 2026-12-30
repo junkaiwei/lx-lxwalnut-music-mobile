@@ -1,11 +1,15 @@
 import playerState from '@/store/player/state'
 import { prefetch } from '@/components/common/ImageBackground'
 import { setBgPic } from '@/core/common'
-import { setSystemBarsVisibility } from '@/utils/nativeModules/utils'
+import { setImmersiveFullscreen, setSystemBarsVisibility } from '@/utils/nativeModules/utils'
 import { initPlatformUserData } from '@/core/platformPlaylists'
 import listState from '@/store/list/state'
-import { getListMusics, overwriteListMusics } from '@/core/list'
-import { applyPlaylistTrackChanges, isSameWrittenPlaylist, recordPlaylistTrackChanges, type PlaylistTrackChanges } from '@/core/playlistTrackChanges'
+import {
+  applyPlaylistTrackChanges,
+  isSameWrittenPlaylist,
+  recordPlaylistTrackChanges,
+  type PlaylistTrackChanges,
+} from '@/core/playlistTrackChanges'
 import { capturePlaylistAccount, isCurrentPlaylistAccount } from '@/core/platformPlaylistSession'
 import { log } from '@/utils/log'
 import musicRecognition from '@/utils/nativeModules/musicRecognition'
@@ -55,6 +59,7 @@ export default async (setting: LX.AppSetting) => {
 
   let hideNavigationBar = setting['common.hideNavigationBar'] === true
   let hideStatusBar = setting['common.hideStatusBar'] === true
+  setImmersiveFullscreen(setting['common.immersiveFullscreen'] !== false)
   const applySystemBars = () => setSystemBarsVisibility(hideNavigationBar, hideStatusBar)
   const handleSystemBarsUpdate = (
     keys: Array<keyof LX.AppSetting>,
@@ -65,6 +70,9 @@ export default async (setting: LX.AppSetting) => {
     }
     if (keys.includes('common.hideStatusBar')) {
       hideStatusBar = settings['common.hideStatusBar'] === true
+    }
+    if (keys.includes('common.immersiveFullscreen')) {
+      setImmersiveFullscreen(settings['common.immersiveFullscreen'] !== false)
     }
     if (keys.includes('common.hideNavigationBar') || keys.includes('common.hideStatusBar'))
       applySystemBars()
@@ -92,20 +100,29 @@ export default async (setting: LX.AppSetting) => {
     const delta = recordPlaylistTrackChanges(changes)
     if (!delta.size) return
     for (const target of listState.userList) {
-      if (target.source !== source || !isSameWrittenPlaylist(source, target.sourceListId || '', listId))
+      if (
+        target.source !== source ||
+        !isSameWrittenPlaylist(source, target.sourceListId || '', listId)
+      )
         continue
-      const task = (pendingLocalLists.get(target.id) ?? Promise.resolve()).then(async () => {
-        if (!isCurrentPlaylistAccount(account)) return
-        const current = await getListMusics(target.id)
-        if (!isCurrentPlaylistAccount(account)) return
-        const next = applyPlaylistTrackChanges<LX.Music.MusicInfo>(current, source, delta)
-        if (next !== current) await overwriteListMusics(target.id, next)
-      }).catch((error: unknown) => {
-        if (isCurrentPlaylistAccount(account))
-          log.error(`APP playlist_local_update_failed id=${target.id} source=${source} reason=${String(error)}`)
-      }).finally(() => {
-        if (pendingLocalLists.get(target.id) === task) pendingLocalLists.delete(target.id)
-      })
+      const task = (pendingLocalLists.get(target.id) ?? Promise.resolve())
+        .then(async () => {
+          if (!isCurrentPlaylistAccount(account)) return
+          await global.list_event.editListMusics(target.id, current => {
+            if (!isCurrentPlaylistAccount(account)) return
+            const next = applyPlaylistTrackChanges<LX.Music.MusicInfo>(current, source, delta)
+            if (next !== current) return next
+          })
+        })
+        .catch((error: unknown) => {
+          if (isCurrentPlaylistAccount(account))
+            log.error(
+              `APP playlist_local_update_failed id=${target.id} source=${source} reason=${String(error)}`
+            )
+        })
+        .finally(() => {
+          if (pendingLocalLists.get(target.id) === task) pendingLocalLists.delete(target.id)
+        })
       pendingLocalLists.set(target.id, task)
     }
   }

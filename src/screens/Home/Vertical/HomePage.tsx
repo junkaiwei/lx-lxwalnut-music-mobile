@@ -59,6 +59,13 @@ import RoamModal from './RoamModal'
 import { useRecommendationDay } from './recommendationDay'
 import { loadStylizedSelection, stylizedLabelOf, type StylizedSelection } from './stylizedRec'
 import { roamLabelOf, type RoamSelection } from './roamRec'
+import PersonalDailySection from '@/features/personal-daily/ui/PersonalDailySection'
+import FeatureCardSlot from './FeatureCards'
+import {
+  isPersonalDailyEnabled,
+  subscribePersonalDailyEnabled,
+} from '@/features/personal-daily/core/deps'
+import type { MusicInfo as PersonalDailyMusicInfo } from '@/features/personal-daily/core/personalDailyRec'
 import {
   BOARD_ROW_LIMIT,
   FEATURE_CARD_BG,
@@ -94,9 +101,16 @@ import {
 */
 const homeSectionListId = (source: string, section: string) => `home__${source}__${section}`
 const homeCardListId = (source: string, id: string) => `home_card__${source}__${id}`
+const PERSONAL_DAILY_LIST_ID = 'personal-daily'
 
 const DAILY_CARD_ID = 'wy:每日推荐'
 const DAILY_CARD_LABEL = '每日推荐'
+
+const FEATURE_PLATFORM_META: Record<string, { label: string; color: string }> = {
+  tx: { label: 'QQ音乐', color: '#25A86B' },
+  wy: { label: '网易云', color: '#E0453C' },
+  kg: { label: '酷狗', color: '#2E86FF' },
+}
 
 const SONG_SECTIONS = ['newSongs', 'homeRecommend', 'kugouRecommend'] as const
 type SongSectionKey = (typeof SONG_SECTIONS)[number]
@@ -241,14 +255,6 @@ const S = StyleSheet.create({
   skeletonBar: { height: 10, borderRadius: 5, marginTop: 6 },
   artistAvatar: { borderRadius: PX.artistAvatar / 2 },
   artistName: { marginTop: 5 },
-  recBar: { flexDirection: 'row', alignItems: 'center' },
-  recPill: {
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-    paddingHorizontal: scaleSizeW(10),
-    paddingVertical: 5,
-    marginLeft: 8,
-  },
 })
 
 const chunk2 = <T,>(arr: T[]): T[][] => {
@@ -265,7 +271,7 @@ type Props = {
 }
 
 type Section =
-  | { key: 'recBar' }
+  | { key: 'personalDaily' }
   | { key: 'feature'; cards: FeatureCard[] }
   | { key: 'playlists'; items: ListInfoItem[] }
   | { key: 'boards'; items: BoardCard[] }
@@ -311,15 +317,26 @@ const HomePage = ({ onOpenBoards, onOpenAlbum, onOpenArtist, onOpenMv }: Props) 
     if ((rawFeed.loginMark ?? '') !== rawFeedLoginMark) return emptyFeed(rawFeed.source)
     if (rawFeed.source !== 'tx') {
       return rawFeed.dailyDay && rawFeed.dailyDay !== today
-        ? { ...rawFeed, featureCards: rawFeed.featureCards.filter((card) => card.label !== '每日推荐') }
+        ? {
+            ...rawFeed,
+            featureCards: rawFeed.featureCards.filter((card) => card.label !== '每日推荐'),
+          }
         : rawFeed
     }
     if (!qqDaily?.playlistIds.length) return rawFeed
+    const existing = rawFeed.featureCards.find((item) => item.label === '每日推荐')
     const card: FeatureCard = {
-      id: 'tx:每日推荐', label: '每日推荐', songs: [], cover: '',
-      background: FEATURE_CARD_BG.daily, qqDaily: true,
+      id: 'tx:每日推荐',
+      label: '每日推荐',
+      songs: existing?.songs ?? [],
+      cover: existing?.cover ?? '',
+      background: FEATURE_CARD_BG.daily,
+      qqDaily: true,
     }
-    return { ...rawFeed, featureCards: [card, ...rawFeed.featureCards] }
+    return {
+      ...rawFeed,
+      featureCards: [card, ...rawFeed.featureCards.filter((item) => item.label !== '每日推荐')],
+    }
   }, [rawFeed, rawFeedLoginMark, qqDaily, today])
   const [busy, setBusy] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
@@ -330,7 +347,6 @@ const HomePage = ({ onOpenBoards, onOpenAlbum, onOpenArtist, onOpenMv }: Props) 
 
   const feedRef = useRef(feed)
   feedRef.current = feed
-  const dailySongsRef = useRef<OnlineSong[]>([])
   const dailyTokenRef = useRef(0)
   const userCardsRef = useRef<Map<string, FeatureCard>>(new Map())
   const [recBusy, setRecBusy] = useState(false)
@@ -405,7 +421,12 @@ const HomePage = ({ onOpenBoards, onOpenAlbum, onOpenArtist, onOpenMv }: Props) 
   const loginMark = currentLoginMark(source)
   const activeHomeRef = useRef({ source, loginMark })
   activeHomeRef.current = { source, loginMark }
-  useEffect(() => () => { qqDailyRequestRef.current += 1 }, [])
+  useEffect(
+    () => () => {
+      qqDailyRequestRef.current += 1
+    },
+    []
+  )
 
   const setSource = useCallback((id: FeedSource) => {
     updateSetting({ 'common.homeFeedSource': id })
@@ -483,7 +504,6 @@ const HomePage = ({ onOpenBoards, onOpenAlbum, onOpenArtist, onOpenMv }: Props) 
   useEffect(() => {
     setLoadFailed(false)
     qqDailyRequestRef.current += 1
-    dailySongsRef.current = []
     userCardsRef.current.clear()
     setDetail(null)
     setOpenPlaylist(null)
@@ -494,7 +514,8 @@ const HomePage = ({ onOpenBoards, onOpenAlbum, onOpenArtist, onOpenMv }: Props) 
       platform has no snapshot at all (first launch).
     */
     setFeed((prev) => {
-      if (prev.source === source && (prev.loginMark ?? '') === loginMark && hasContent(prev)) return prev
+      if (prev.source === source && (prev.loginMark ?? '') === loginMark && hasContent(prev))
+        return prev
       return weldedFeed(source) ?? emptyFeed(source)
     })
   }, [source, loginMark])
@@ -531,14 +552,6 @@ const HomePage = ({ onOpenBoards, onOpenAlbum, onOpenArtist, onOpenMv }: Props) 
       if (saved) setStylizedSelection(saved)
     })
   }, [])
-
-  useEffect(() => {
-    if (stylizedActive) return
-    const card = feed.featureCards.find((item) => item.id === DAILY_CARD_ID)
-    if (card && !card.stylized && card.songs.length) {
-      dailySongsRef.current = card.songs
-    }
-  }, [feed, stylizedActive])
 
   const stylizedRestoredRef = useRef(false)
   useEffect(() => {
@@ -592,27 +605,6 @@ const HomePage = ({ onOpenBoards, onOpenAlbum, onOpenArtist, onOpenMv }: Props) 
     [applyDailyCard, t, wyCookie]
   )
 
-  const handleRefreshDaily = useCallback(async () => {
-    if (!wyCookie) {
-      toast(t('platform_login_first'))
-      return
-    }
-    setRecBusy(true)
-    try {
-      const songs = await fetchWyDailySongs()
-      if (!songs.length) {
-        toast(t('no_content_available'))
-        return
-      }
-      dailySongsRef.current = songs
-      applyDailyCard(songs, DAILY_CARD_LABEL)
-    } catch (err: any) {
-      toast(t('load_failed_colon', { message: err?.message ?? err }))
-    } finally {
-      setRecBusy(false)
-    }
-  }, [applyDailyCard, t, wyCookie])
-
   const handleOpenStylized = useCallback(() => {
     if (!wyCookie) {
       toast(t('platform_login_first'))
@@ -620,12 +612,6 @@ const HomePage = ({ onOpenBoards, onOpenAlbum, onOpenArtist, onOpenMv }: Props) 
     }
     setStylizedVisible(true)
   }, [t, wyCookie])
-
-  const handleBackToDefault = useCallback(() => {
-    setStylizedActive(false)
-    if (dailySongsRef.current.length) applyDailyCard(dailySongsRef.current, DAILY_CARD_LABEL)
-    else void handleRefreshDaily()
-  }, [applyDailyCard, handleRefreshDaily])
 
   const handleConfirmStylized = useCallback(
     (selection: StylizedSelection) => {
@@ -759,7 +745,11 @@ const HomePage = ({ onOpenBoards, onOpenAlbum, onOpenArtist, onOpenMv }: Props) 
   )
 
   const handleQQDaily = useCallback(
-    async (card: FeatureCard, play: boolean, scrollInfo: LX.Music.MusicInfoOnline | null = null) => {
+    async (
+      card: FeatureCard,
+      play: boolean,
+      scrollInfo: LX.Music.MusicInfoOnline | null = null
+    ) => {
       if (!getQQDailyCandidatesSnapshot()?.playlistIds.length) return
       const request = ++qqDailyRequestRef.current
       const initial = activeHomeRef.current
@@ -769,7 +759,8 @@ const HomePage = ({ onOpenBoards, onOpenAlbum, onOpenArtist, onOpenMv }: Props) 
         request === qqDailyRequestRef.current &&
         activeHomeRef.current.source === 'tx' &&
         activeHomeRef.current.loginMark === initial.loginMark &&
-        currentLoginMark('tx') === initial.loginMark && getRecommendationDayKey() === day
+        currentLoginMark('tx') === initial.loginMark &&
+        getRecommendationDayKey() === day
       if (!play) openCardDetail(listId, { title: card.label, subtitle: '', songs: [] }, scrollInfo)
       try {
         const { songs } = await getDailyRecommendation('tx')
@@ -801,6 +792,63 @@ const HomePage = ({ onOpenBoards, onOpenAlbum, onOpenArtist, onOpenMv }: Props) 
     [openCardDetail, playCardSongs, t]
   )
 
+  const openPersonalDailyDetail = useCallback(
+    (
+      id: string,
+      meta: {
+        title: string
+        subtitle: string
+        songs: PersonalDailyMusicInfo[]
+        cover: string
+      },
+      scrollInfo: PersonalDailyMusicInfo | null = null
+    ) => {
+      openCardDetail(
+        id,
+        {
+          title: meta.title,
+          subtitle: meta.subtitle,
+          songs: meta.songs as unknown as OnlineSong[],
+          cover: meta.cover,
+        },
+        scrollInfo as unknown as LX.Music.MusicInfoOnline
+      )
+    },
+    [openCardDetail]
+  )
+
+  const playPersonalDaily = useCallback(
+    async (songs: PersonalDailyMusicInfo[], startIndex: number, _section: string) => {
+      if (playingRef.current || !songs.length) return
+      playingRef.current = true
+      try {
+        await setTempList(PERSONAL_DAILY_LIST_ID, songs as unknown as OnlineSong[])
+        clearPlayedList()
+        setActiveList(LIST_IDS.TEMP)
+        void playList(LIST_IDS.TEMP, startIndex)
+      } catch (e: any) {
+        toast(t('play_failed_detail', { message: e?.message ?? e }))
+      } finally {
+        playingRef.current = false
+      }
+    },
+    [t]
+  )
+
+  const registerPersonalDailyLocator = useCallback(
+    (id: string, activate: (song: PersonalDailyMusicInfo) => void) =>
+      registerListLocator(id, {
+        navId: 'nav_love' as const,
+        isActive: () => getActiveNavId() === 'nav_love',
+        activate: (mi) => {
+          activate(mi as unknown as PersonalDailyMusicInfo)
+          return true
+        },
+        scroll: () => {},
+      }),
+    []
+  )
+
   const openBoard = useCallback(
     (b: BoardCard, scrollInfo: LX.Music.MusicInfoOnline | null = null) => {
       setBoardScrollInfo(scrollInfo)
@@ -818,11 +866,29 @@ const HomePage = ({ onOpenBoards, onOpenAlbum, onOpenArtist, onOpenMv }: Props) 
     [feed.source]
   )
 
+  const [{ enabled: personalDailyEnabled, revision: personalDailyRevision }, setPersonalDaily] =
+    useState({ enabled: false, revision: 0 })
+  useEffect(() => {
+    let active = true
+    let changed = false
+    const unsubscribe = subscribePersonalDailyEnabled((enabled) => {
+      changed = true
+      if (active) setPersonalDaily((current) => ({ enabled, revision: current.revision + 1 }))
+    })
+    void isPersonalDailyEnabled().then((enabled) => {
+      if (active && !changed) setPersonalDaily((current) => ({ ...current, enabled }))
+    })
+    return () => {
+      active = false
+      unsubscribe()
+    }
+  }, [])
+
   const sections = useMemo<Section[]>(() => {
     const list: Section[] = []
     const failed = (block: FeedBlock) => !showSkeleton && feed.failures?.[block] === true
     const blockError = (block: FeedBlock) => list.push({ key: 'blockError', block })
-    if (feed.source === 'wy') list.push({ key: 'recBar' })
+    if (personalDailyEnabled) list.push({ key: 'personalDaily' })
     if (RICH_SOURCES.includes(feed.source)) {
       if (feed.featureCards.length) list.push({ key: 'feature', cards: feed.featureCards })
       else if (showSkeleton) list.push({ key: 'skeleton', kind: 'feature' })
@@ -862,7 +928,7 @@ const HomePage = ({ onOpenBoards, onOpenAlbum, onOpenArtist, onOpenMv }: Props) 
       list.push({ key: 'mvs', items: [], skeleton: true })
     else if (failed('mvs')) blockError('mvs')
     return list
-  }, [feed, showSkeleton])
+  }, [feed, showSkeleton, personalDailyEnabled])
   const sectionsRef = useRef<Section[]>(sections)
   sectionsRef.current = sections
 
@@ -919,8 +985,9 @@ const HomePage = ({ onOpenBoards, onOpenAlbum, onOpenArtist, onOpenMv }: Props) 
     for (const card of feed.featureCards) {
       if (card.stream) continue
       if (card.qqDaily) {
-        targets.set(homeCardListId('tx', card.id), (musicInfo) =>
-          void handleQQDaily(card, false, musicInfo as LX.Music.MusicInfoOnline)
+        targets.set(
+          homeCardListId('tx', card.id),
+          (musicInfo) => void handleQQDaily(card, false, musicInfo as LX.Music.MusicInfoOnline)
         )
       } else if (card.playlist) {
         const info = card.playlist
@@ -970,7 +1037,16 @@ const HomePage = ({ onOpenBoards, onOpenAlbum, onOpenArtist, onOpenMv }: Props) 
     return () => {
       unregisterAll.forEach((unregister) => unregister())
     }
-  }, [feed, sections, handleQQDaily, openBoard, openCardDetail, openPlaylistTarget, scrollToSection, t])
+  }, [
+    feed,
+    sections,
+    handleQQDaily,
+    openBoard,
+    openCardDetail,
+    openPlaylistTarget,
+    scrollToSection,
+    t,
+  ])
 
   const renderSongSmall = useCallback(
     (songs: OnlineSong[], section: SongSectionKey) =>
@@ -1034,7 +1110,6 @@ const HomePage = ({ onOpenBoards, onOpenAlbum, onOpenArtist, onOpenMv }: Props) 
 
   const renderFeatureCard = useCallback(
     ({ item: card }: { item: FeatureCard }) => {
-      const wide = feed.source === 'tx'
       const first = card.songs[0]
       const isDaily = card.label === DAILY_CARD_LABEL
       const openCard = () => {
@@ -1072,8 +1147,10 @@ const HomePage = ({ onOpenBoards, onOpenAlbum, onOpenArtist, onOpenMv }: Props) 
         }
         openCard()
       }
-      const onPlayPress = () => void (card.qqDaily ? handleQQDaily(card, true) : playCardSongs(card))
+      const onPlayPress = () =>
+        void (card.qqDaily ? handleQQDaily(card, true) : playCardSongs(card))
       const iconName = card.playlist ? 'chevron-right' : 'play'
+      const heartbeat = card.action === 'heartbeat'
       const roamLabel =
         card.stream === 'wyRoam'
           ? roamLabelOf({
@@ -1088,128 +1165,50 @@ const HomePage = ({ onOpenBoards, onOpenAlbum, onOpenArtist, onOpenMv }: Props) 
             ? `${styleLabel || t('home_wy_stylized_rec')} ▾`
             : `${t('home_wy_style_short')} ▾`
           : ''
-      if (wide) {
-        return (
-          <TouchableOpacity
-            activeOpacity={0.8}
-            onPress={onCardPress}
-            style={[
-              S.featureCard,
-              { width: PX.rowWideW, height: PX.rowWideH, borderRadius: RADIUS.rowWideCard },
-            ]}
-          >
-            <View style={[StyleSheet.absoluteFill, { backgroundColor: card.background }]} />
-            <View style={S.wideCover}>
-              <Cover
-                url={card.cover}
-                w={scaleSizeW(88)}
-                h={scaleSizeW(88)}
-                radius={scaleSizeW(10)}
-              />
-            </View>
-            <Text style={S.wideLabel} size={20} color="#fff" numberOfLines={2}>
-              {card.label}
-            </Text>
-            <View style={S.wideBottom}>
-              <Text size={13} color="#fff" numberOfLines={1}>
-                {first?.name ?? ''}
-              </Text>
-              <Text size={12} color="rgba(255,255,255,0.8)" numberOfLines={1}>
-                {first?.singer ?? ''}
-              </Text>
-            </View>
-            {isDaily ? (
-              <TouchableOpacity
-                activeOpacity={0.7}
-                onPress={onPlayPress}
-                style={[S.widePlayBtn, { backgroundColor: '#fff' }]}
-              >
-                <Icon name={iconName} size={24} color={card.background} />
-              </TouchableOpacity>
-            ) : (
-              <View style={[S.widePlayBtn, { backgroundColor: '#fff' }]}>
-                <Icon name={iconName} size={24} color={card.background} />
-              </View>
-            )}
-          </TouchableOpacity>
-        )
-      }
+      const isRoam = card.stream === 'wyRoam'
+      const isDailyCard = card.id === DAILY_CARD_ID
+      const pillText = isRoam
+        ? roamBusy
+          ? '···'
+          : `${roamLabel} ▾`
+        : isDailyCard
+          ? recBusy
+            ? '···'
+            : dailyPillLabel
+          : undefined
+      const pillBusy = isRoam ? roamBusy : isDailyCard ? recBusy : false
+      const onPillPress = isRoam ? handleOpenRoam : isDailyCard ? handleOpenStylized : undefined
+      const meta = FEATURE_PLATFORM_META[feed.source] ?? FEATURE_PLATFORM_META.wy
+      const covers = [0, 1, 2, 3].map(
+        (i) => card.songs[i]?.meta?.picUrl || (i === 0 ? card.cover : undefined)
+      )
       return (
-        <TouchableOpacity
-          activeOpacity={0.8}
-          onPress={onCardPress}
-          style={[
-            S.featureCard,
-            { width: PX.rowTallW, height: PX.rowTallH, borderRadius: RADIUS.playlistCard },
-          ]}
-        >
-          <View style={[StyleSheet.absoluteFill, { backgroundColor: card.background }]} />
-          {card.action === 'heartbeat' ? (
-            <View style={S.actionHeart}>
-              <Icon name="love-filled" size={46} color="rgba(255,255,255,0.92)" />
-            </View>
-          ) : (
-            <View style={S.featureCover}>
-              <Cover
-                url={card.cover}
-                w={PX.rowTallW}
-                h={PX.rowTallH}
-                radius={RADIUS.playlistCard}
-              />
-            </View>
-          )}
-          <View style={S.featureLabelBg}>
-            <Text size={13} color="#fff" numberOfLines={1}>
-              {card.label}
-            </Text>
-          </View>
-          {card.stream === 'wyRoam' ? (
-            <TouchableOpacity
-              activeOpacity={0.7}
-              disabled={roamBusy}
-              onPress={handleOpenRoam}
-              style={S.cardPill}
-            >
-              <Text size={10} color="#fff" numberOfLines={1}>
-                {roamBusy ? '···' : `${roamLabel} ▾`}
-              </Text>
-            </TouchableOpacity>
-          ) : card.id === DAILY_CARD_ID ? (
-            <TouchableOpacity
-              activeOpacity={0.7}
-              disabled={recBusy}
-              onPress={handleOpenStylized}
-              style={S.cardPill}
-            >
-              <Text size={10} color="#fff" numberOfLines={1}>
-                {recBusy ? '···' : dailyPillLabel}
-              </Text>
-            </TouchableOpacity>
-          ) : null}
-          <View style={S.featureBottom}>
-            <View style={S.featureBottomText}>
-              <Text size={13} color="#fff" numberOfLines={1}>
-                {card.action === 'heartbeat' ? t('home_heartbeat_sub') : (first?.name ?? '')}
-              </Text>
-              <Text size={11} color="rgba(255,255,255,0.8)" numberOfLines={1}>
-                {card.action === 'heartbeat' ? '' : (first?.singer ?? '')}
-              </Text>
-            </View>
-            {isDaily ? (
-              <TouchableOpacity
-                activeOpacity={0.7}
-                onPress={onPlayPress}
-                style={[S.featurePlayBtn, { backgroundColor: '#fff' }]}
-              >
-                <Icon name={iconName} size={18} color={card.background} />
-              </TouchableOpacity>
-            ) : (
-              <View style={[S.featurePlayBtn, { backgroundColor: '#fff' }]}>
-                <Icon name={iconName} size={18} color={card.background} />
-              </View>
-            )}
-          </View>
-        </TouchableOpacity>
+        <FeatureCardSlot
+          platform={feed.source}
+          width={PX.rowTallW}
+          height={PX.rowTallH}
+          label={card.label}
+          background={card.background}
+          primaryColor={theme['c-primary']}
+          isDark={theme.isDark}
+          covers={covers}
+          songName={heartbeat ? t('home_heartbeat_sub') : (first?.name ?? '')}
+          singer={heartbeat ? '' : (first?.singer ?? '')}
+          count={card.songs.length}
+          isDaily={isDaily}
+          heartbeat={heartbeat}
+          stream={!!card.stream}
+          playlist={!!card.playlist}
+          iconName={iconName}
+          platformLabel={meta.label}
+          platformColor={meta.color}
+          dateLabel={today ? today.slice(5).replace('-', '/') : ''}
+          pillText={pillText}
+          pillBusy={pillBusy}
+          onPillPress={onPillPress}
+          onCardPress={onCardPress}
+          onPlayPress={onPlayPress}
+        />
       )
     },
     [
@@ -1226,6 +1225,8 @@ const HomePage = ({ onOpenBoards, onOpenAlbum, onOpenArtist, onOpenMv }: Props) 
       stylizedActive,
       stylizedSelection,
       t,
+      theme,
+      today,
     ]
   )
 
@@ -1335,12 +1336,9 @@ const HomePage = ({ onOpenBoards, onOpenAlbum, onOpenArtist, onOpenMv }: Props) 
 
   const renderSkeleton = useCallback(
     (kind: 'feature' | 'song' | 'small' | 'square' | 'mv') => {
-      const wide = feed.source === 'tx'
       const w =
         kind === 'feature'
-          ? wide
-            ? PX.rowWideW
-            : PX.rowTallW
+          ? PX.rowTallW
           : kind === 'song'
             ? PX.songFeature
             : kind === 'small'
@@ -1348,9 +1346,8 @@ const HomePage = ({ onOpenBoards, onOpenAlbum, onOpenArtist, onOpenMv }: Props) 
               : kind === 'mv'
                 ? PX.mvW
                 : PX.square
-      const h = kind === 'feature' ? (wide ? PX.rowWideH : PX.rowTallH) : kind === 'mv' ? PX.mvH : w
-      const radius =
-        kind === 'feature' ? (wide ? RADIUS.rowWideCard : RADIUS.playlistCard) : RADIUS.skeleton
+      const h = kind === 'feature' ? PX.rowTallH : kind === 'mv' ? PX.mvH : w
+      const radius = kind === 'feature' ? RADIUS.playlistCard : RADIUS.skeleton
       return (
         <View style={[S.itemColumn, { width: w }]}>
           <View
@@ -1397,38 +1394,20 @@ const HomePage = ({ onOpenBoards, onOpenAlbum, onOpenArtist, onOpenMv }: Props) 
     return ref
   }, [])
 
-  const renderRecBar = useCallback(
-    () => (
-      <View style={[S.recBar, S.sectionHeader]}>
-        <Text size={FONT.sectionTitle} color={theme['c-primary-font']} numberOfLines={1}>
-          {t('my_page_card_daily')}
-        </Text>
-        <View style={{ flex: 1 }} />
-        <TouchableOpacity
-          activeOpacity={0.7}
-          disabled={recBusy}
-          onPress={stylizedActive ? handleBackToDefault : () => void handleRefreshDaily()}
-          style={[S.recPill, { borderColor: surface.border }]}
-        >
-          <Text size={11} color={theme['c-font-label']}>
-            {stylizedActive
-              ? t('home_wy_default_rec')
-              : recBusy
-                ? t('home_wy_refreshing')
-                : t('home_wy_refresh')}
-          </Text>
-        </TouchableOpacity>
-      </View>
-    ),
-    [handleBackToDefault, handleRefreshDaily, recBusy, stylizedActive, surface.border, t, theme]
-  )
-
   const renderSection: ListRenderItem<Section> = useCallback(
     ({ item }) => {
       const content = (() => {
         switch (item.key) {
-          case 'recBar':
-            return renderRecBar()
+          case 'personalDaily':
+            return (
+              <PersonalDailySection
+                key={personalDailyRevision}
+                listId={PERSONAL_DAILY_LIST_ID}
+                onOpenDetail={openPersonalDailyDetail}
+                onPlay={playPersonalDaily}
+                onRegisterLocator={registerPersonalDailyLocator}
+              />
+            )
           case 'feature':
             return (
               <HorizontalRow
@@ -1436,8 +1415,8 @@ const HomePage = ({ onOpenBoards, onOpenAlbum, onOpenArtist, onOpenMv }: Props) 
                 data={item.cards}
                 keyExtractor={(c) => c.id}
                 renderItem={renderFeatureCard}
-                itemWidth={feed.source === 'tx' ? CARD.rowWide.width : CARD.rowTall.width}
-                itemHeight={feed.source === 'tx' ? CARD.rowWide.height : CARD.rowTall.height}
+                itemWidth={CARD.rowTall.width}
+                itemHeight={CARD.rowTall.height}
               />
             )
           case 'playlists':
@@ -1596,13 +1575,16 @@ const HomePage = ({ onOpenBoards, onOpenAlbum, onOpenArtist, onOpenMv }: Props) 
       feed.source,
       handleRetryLoad,
       onOpenBoards,
+      openPersonalDailyDetail,
+      personalDailyRevision,
+      playPersonalDaily,
+      registerPersonalDailyLocator,
       renderAlbum,
       renderArtistColumn,
       renderBoard,
       renderFeatureCard,
       renderMv,
       renderPlaylist,
-      renderRecBar,
       renderSkeletonRow,
       renderSongFeature,
       renderSongSmall,

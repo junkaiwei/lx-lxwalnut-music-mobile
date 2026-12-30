@@ -208,6 +208,20 @@ export const invalidate = (source?: FeedSource): void => {
 const KEY_PREFIX = 'v20__home_feed__'
 const SNAPSHOT_VERSION = 20
 
+const isKgSongMissingAlbum = (song: any): boolean =>
+  song?.source === 'kg' && !(song?.meta?.albumName || song?.albumName)
+
+const feedHasMissingKgAlbum = (feed: HomeFeedSnapshot): boolean => {
+  for (const card of feed.featureCards) {
+    if (card.songs?.some(isKgSongMissingAlbum)) return true
+  }
+  return (
+    feed.newSongs.some(isKgSongMissingAlbum) ||
+    feed.homeRecommendSongs.some(isKgSongMissingAlbum) ||
+    feed.kugouRecommendSongs.some(isKgSongMissingAlbum)
+  )
+}
+
 type StoredSnapshot = HomeFeedSnapshot & { v: number }
 
 const feedFromStored = (
@@ -224,6 +238,7 @@ const feedFromStored = (
   if (source === 'tx' || (hasDaily(source) && feed.dailyDay !== currentDay())) {
     feed.featureCards = feed.featureCards.filter((card) => !isDailyCard(card))
   }
+  if (feedHasMissingKgAlbum(feed)) return null
   return hasContent(feed) ? feed : null
 }
 
@@ -360,9 +375,10 @@ export const saveFeed = (feed: HomeFeedSnapshot): HomeFeedSnapshot => {
   if ((feed.loginMark ?? '') !== loginMarkOf(feed.source))
     return cachedFeed(feed.source) ?? emptyFeed(feed.source)
   const sameAccount = prev != null && (prev.loginMark ?? '') === (feed.loginMark ?? '')
-  const snapshot = feed.source === 'tx' && feed.featureCards.some(isDailyCard)
-    ? { ...feed, featureCards: feed.featureCards.filter((card) => !isDailyCard(card)) }
-    : feed
+  const snapshot =
+    feed.source === 'tx' && feed.featureCards.some(isDailyCard)
+      ? { ...feed, featureCards: feed.featureCards.filter((card) => !isDailyCard(card)) }
+      : feed
   const stored = prev && sameAccount ? mergeFeed(prev, snapshot) : snapshot
   markLoaded(stored.source, stored)
   void saveData(KEY_PREFIX + stored.source, { ...stored, v: SNAPSHOT_VERSION }).catch(() => {})
@@ -624,8 +640,11 @@ const fetchDailyCard = async (
   let daily = source === 'kg' ? await settle('kg 每日推荐', load, [] as OnlineSong[]) : await load()
   if (source === 'kg' && daily.length < 5) {
     if (account !== getRecommendationAccountKey(source)) return
-    daily = await settle('kg 每日推荐(兜底)',
-      async () => asSongList(await kgDailyRec.getEverydayRecommend()), [] as OnlineSong[])
+    daily = await settle(
+      'kg 每日推荐(兜底)',
+      async () => asSongList(await kgDailyRec.getEverydayRecommend()),
+      [] as OnlineSong[]
+    )
   }
   if (!daily.length) return
   const songs = uniqByKey(daily, songKey)
@@ -638,13 +657,22 @@ const fetchDailyCard = async (
   }
 }
 
-const fetchFeatureCards = async (source: FeedSource, forceDaily: boolean): Promise<FeatureCard[]> => {
+const fetchFeatureCards = async (
+  source: FeedSource,
+  forceDaily: boolean
+): Promise<FeatureCard[]> => {
   const cookie = (settingState.setting as any)[`common.${source}_cookie`] || ''
   const cards: FeatureCard[] = []
 
   if (source === 'tx') {
-    const [, guess, radar, newSong] = await Promise.all([
-      settle('tx 每日推荐', () => preloadDailyRecommendation('tx', { force: forceDaily }), undefined),
+    const [daily, guess, radar, newSong] = await Promise.all([
+      cookie
+        ? settle(
+            'tx 每日推荐 30 首',
+            async () => ((await txDailyRec.getDailyRecommend())?.list ?? []) as OnlineSong[],
+            [] as OnlineSong[]
+          )
+        : Promise.resolve([] as OnlineSong[]),
       settle(
         'tx 猜你喜欢',
         async () => (await txDailyRec.getGuessRecommend()).list ?? [],
@@ -687,6 +715,7 @@ const fetchFeatureCards = async (source: FeedSource, forceDaily: boolean): Promi
         streamContext,
       })
     }
+    push('每日推荐', daily, FEATURE_CARD_BG.daily)
     push('猜你喜欢', guess, FEATURE_CARD_BG.txGuess, 'guess')
     push('雷达推荐', radar, FEATURE_CARD_BG.txRadar, 'radar')
     // 2026-11-05 user: QQ "recommend new songs" also became a stream (one tap -> queue + load-more)
@@ -695,12 +724,20 @@ const fetchFeatureCards = async (source: FeedSource, forceDaily: boolean): Promi
   }
 
   if (source === 'wy') {
-    const daily = await settle('wy 每日推荐', () => fetchDailyCard('wy', { force: forceDaily }), undefined)
+    const daily = await settle(
+      'wy 每日推荐',
+      () => fetchDailyCard('wy', { force: forceDaily }),
+      undefined
+    )
     return daily ? [daily] : []
   }
 
   if (source === 'kg') {
-    const daily = await settle('kg 每日推荐', () => fetchDailyCard('kg', { force: forceDaily }), undefined)
+    const daily = await settle(
+      'kg 每日推荐',
+      () => fetchDailyCard('kg', { force: forceDaily }),
+      undefined
+    )
     if (daily) cards.push(daily)
     const list = daily?.songs ?? []
     const seedAudioId = list[0]?.meta?.songId ? String(list[0].meta.songId) : ''
@@ -916,7 +953,10 @@ const fetchNeteaseExtraCards = async (
   return cards
 }
 
-const inflightFeed = new Map<FeedSource, { revision: number; day: string; task: Promise<HomeFeedSnapshot> }>()
+const inflightFeed = new Map<
+  FeedSource,
+  { revision: number; day: string; task: Promise<HomeFeedSnapshot> }
+>()
 const revisions = new Map<FeedSource, number>()
 const accountMarks = new Map<FeedSource, string>()
 
@@ -941,8 +981,8 @@ export const fetchFeed = (source: FeedSource, force = false): Promise<HomeFeedSn
   const previous = memory.get(source)
   if (!force && previous && isLoaded(source)) return Promise.resolve(previous)
 
-  const dailyOnly = !force && previous?.loginMark === mark &&
-    loadedMark.get(source) === mark && hasDaily(source)
+  const dailyOnly =
+    !force && previous?.loginMark === mark && loadedMark.get(source) === mark && hasDaily(source)
   const task = (async () => {
     const feed = dailyOnly
       ? await refreshDailyCard(previous, day)
@@ -995,7 +1035,9 @@ export const startHomeFeedPreload = (selected: FeedSource): void => {
   // Queue the network work after the launch call stack; only disk hydration is awaited by init.
   void Promise.resolve().then(async () => {
     await fetchFeed(selected).catch(() => {})
-    const remaining = visibleFeedSources().map(({ id }) => id).filter(hasDaily)
+    const remaining = visibleFeedSources()
+      .map(({ id }) => id)
+      .filter(hasDaily)
     for (const source of remaining) {
       if (source !== selected) await fetchFeed(source).catch(() => {})
     }

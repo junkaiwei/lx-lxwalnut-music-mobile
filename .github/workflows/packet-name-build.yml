@@ -17,6 +17,7 @@ permissions:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  LUNA_COMPARE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[luna-compare]') }}
 
 jobs:
   android:
@@ -32,7 +33,12 @@ jobs:
           KEYSTORE_B64: ${{ secrets.SIGN_KEYSTORE_BASE64 }}
         run: |
           umask 077
-          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/app-release.jks"
+          if [[ "$LUNA_COMPARE" == true ]]; then
+            # Reuse the repository test key from the earlier Luna comparison APKs.
+            cp android/app/debug.keystore "$RUNNER_TEMP/app-release.jks"
+          else
+            printf '%s' "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/app-release.jks"
+          fi
           test -s "$RUNNER_TEMP/app-release.jks"
       - name: Build release APKs
         working-directory: android
@@ -43,6 +49,14 @@ jobs:
           ORG_GRADLE_PROJECT_MYAPP_UPLOAD_KEY_ALIAS: ${{ secrets.SIGN_KEY_ALIAS }}
           ORG_GRADLE_PROJECT_MYAPP_UPLOAD_KEY_PASSWORD: ${{ secrets.SIGN_KEY_PASSWORD }}
         run: |
+          args=()
+          if [[ "$LUNA_COMPARE" == true ]]; then
+            PACKAGE_INPUT=com.luna.music
+            export ORG_GRADLE_PROJECT_MYAPP_UPLOAD_STORE_PASSWORD=android
+            export ORG_GRADLE_PROJECT_MYAPP_UPLOAD_KEY_ALIAS=androiddebugkey
+            export ORG_GRADLE_PROJECT_MYAPP_UPLOAD_KEY_PASSWORD=android
+            args+=(-PreactNativeArchitectures=arm64-v8a)
+          fi
           test -n "$ORG_GRADLE_PROJECT_MYAPP_UPLOAD_STORE_PASSWORD"
           test -n "$ORG_GRADLE_PROJECT_MYAPP_UPLOAD_KEY_ALIAS"
           test -n "$ORG_GRADLE_PROJECT_MYAPP_UPLOAD_KEY_PASSWORD"
@@ -51,7 +65,7 @@ jobs:
           if [[ -n "$SCHEME_INPUT" ]]; then
             export APP_DEEP_LINK_SCHEME="$SCHEME_INPUT"
           fi
-          bash ./gradlew :app:assembleRelease --no-daemon
+          bash ./gradlew :app:assembleRelease --no-daemon "${args[@]}"
           printf 'APP_PACKAGE_NAME=%s\n' "$APP_PACKAGE_NAME" >> "$GITHUB_ENV"
       - name: Verify APK package and certificate
         shell: bash
@@ -60,6 +74,9 @@ jobs:
           KEY_ALIAS: ${{ secrets.SIGN_KEY_ALIAS }}
         run: |
           tools="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n1)"
+          if [[ "$LUNA_COMPARE" == true ]]; then
+            export STORE_PASS=android KEY_ALIAS=androiddebugkey
+          fi
           keytool -exportcert -keystore "$RUNNER_TEMP/app-release.jks" \
             -storepass:env STORE_PASS -alias "$KEY_ALIAS" -file "$RUNNER_TEMP/key.der"
           expected="$(sha256sum "$RUNNER_TEMP/key.der" | awk '{print $1}')"
@@ -81,24 +98,28 @@ jobs:
           path: android/app/build/outputs/apk/release/*-arm64-v8a.apk
           if-no-files-found: error
       - name: Upload armeabi-v7a APK
+        if: env.LUNA_COMPARE != 'true'
         uses: actions/upload-artifact@v7
         with:
           archive: false
           path: android/app/build/outputs/apk/release/*-armeabi-v7a.apk
           if-no-files-found: error
       - name: Upload universal APK
+        if: env.LUNA_COMPARE != 'true'
         uses: actions/upload-artifact@v7
         with:
           archive: false
           path: android/app/build/outputs/apk/release/*-universal.apk
           if-no-files-found: error
       - name: Upload x86 APK
+        if: env.LUNA_COMPARE != 'true'
         uses: actions/upload-artifact@v7
         with:
           archive: false
           path: android/app/build/outputs/apk/release/*-x86.apk
           if-no-files-found: error
       - name: Upload x86_64 APK
+        if: env.LUNA_COMPARE != 'true'
         uses: actions/upload-artifact@v7
         with:
           archive: false

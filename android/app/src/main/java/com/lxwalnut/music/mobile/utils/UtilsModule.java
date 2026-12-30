@@ -5,21 +5,26 @@ import android.app.Activity;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.content.pm.ActivityInfo;
+import android.content.pm.PackageManager;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.content.res.Configuration;
 import android.graphics.Rect;
+import android.hardware.display.DisplayManager;
 import android.net.Uri;
 import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
 import android.app.UiModeManager;
 import android.media.AudioManager;
 
+import android.os.BatteryManager;
 import android.os.Build;
 import android.os.PowerManager;
 import android.util.Log;
+import android.view.Display;
 import android.view.View;
 import android.view.ViewTreeObserver;
 import android.view.Window;
@@ -96,16 +101,17 @@ public class UtilsModule extends ReactContextBaseJavaModule {
   @ReactMethod
   public void verifyManualCookieRequest(String url, String method, ReadableMap headers, String body, Promise promise) {
     HttpUrl target = HttpUrl.parse(url);
-    if (target == null || !target.isHttps() || target.port() != 443
-        || !target.username().isEmpty() || !target.password().isEmpty()) {
+    if (target == null || !target.username().isEmpty() || !target.password().isEmpty()) {
       promise.reject("PROFILE_REQUEST_FAILED", "Account profile request failed");
       return;
     }
     String endpoint = target.host() + target.encodedPath();
-    boolean allowed = (method.equals("POST") && (endpoint.equals("u.y.qq.com/cgi-bin/musicu.fcg")
+    boolean kugouProfile = method.equals("POST") && endpoint.equals("relation.user.kugou.com/v1/get_my_userinfo");
+    boolean allowed = kugouProfile || (method.equals("POST") && (endpoint.equals("u.y.qq.com/cgi-bin/musicu.fcg")
         || endpoint.equals("music.163.com/weapi/nuser/account/get")))
         || (method.equals("GET") && endpoint.equals("c.y.qq.com/rsc/fcgi-bin/fcg_get_profile_homepage.fcg"));
-    if (!allowed) {
+    // Kugou's profile endpoint does not present a valid HTTPS certificate for this host.
+    if (!allowed || (target.isHttps() ? target.port() != 443 : !kugouProfile || target.port() != 80)) {
       promise.reject("PROFILE_REQUEST_FAILED", "Account profile request failed");
       return;
     }
@@ -162,6 +168,39 @@ public class UtilsModule extends ReactContextBaseJavaModule {
   private static final String INSET_PREF_NAME = "lx_bottom_inset_cache";
   private static final String INSET_PREF_KEY = "last_inset_px";
   private static volatile int cachedBottomInsetPx = -1;
+  private static final String PREF_SYSTEM_BARS = "lx_system_bars";
+  private static final String PREF_IMMERSIVE_FULLSCREEN = "immersive_fullscreen";
+  private static volatile boolean immersiveFullscreen = true;
+
+  public static boolean isImmersiveFullscreen(Context context) {
+    return context.getSharedPreferences(PREF_SYSTEM_BARS, Context.MODE_PRIVATE)
+        .getBoolean(PREF_IMMERSIVE_FULLSCREEN, true);
+  }
+
+  public static void configureSystemBarInsets(Window window, boolean enabled) {
+    WindowCompat.setDecorFitsSystemWindows(window, !enabled);
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+      WindowManager.LayoutParams params = window.getAttributes();
+      int cutout = enabled ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+          : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT;
+      if (params.layoutInDisplayCutoutMode != cutout) {
+        params.layoutInDisplayCutoutMode = cutout;
+        window.setAttributes(params);
+      }
+    }
+    View content = window.findViewById(android.R.id.content);
+    if (content != null) {
+      // RNN must receive system insets again when edge-to-edge is turned off.
+      ViewCompat.setOnApplyWindowInsetsListener(content,
+          enabled ? (view, insets) -> WindowInsetsCompat.CONSUMED : null);
+      ViewCompat.requestApplyInsets(content);
+    }
+  }
+
+  private static final String TAG_CAR_MODE = "CarModeCast";
+  private BroadcastReceiver displayConfigReceiver;
+  private DisplayManager.DisplayListener displayListener;
+  private DisplayManager displayManager;
 
   private static int readCachedBottomInsetPx(Context context) {
     if (cachedBottomInsetPx >= 0) return cachedBottomInsetPx;
@@ -227,6 +266,7 @@ public class UtilsModule extends ReactContextBaseJavaModule {
   }
 
   private static int resolveBottomInsetPx(Activity activity) {
+    if (!immersiveFullscreen) return 0;
     try {
       int measured = measureBottomInsetPx(activity);
       if (measured > 0) {
@@ -282,19 +322,26 @@ public class UtilsModule extends ReactContextBaseJavaModule {
 
   private static void applyToWindow(Window window, Activity activity) {
     View decorView = window.getDecorView();
-    WindowCompat.setDecorFitsSystemWindows(window, false);
+    configureSystemBarInsets(window, immersiveFullscreen);
     boolean immersive = navigationBarHidden || statusBarHidden;
     int windowBackground = immersive ? android.graphics.Color.BLACK : android.graphics.Color.TRANSPARENT;
     decorView.setBackgroundColor(windowBackground);
     View contentView = window.findViewById(android.R.id.content);
     if (contentView != null) contentView.setBackgroundColor(windowBackground);
     window.clearFlags(WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS);
-    window.setNavigationBarColor(
-      navigationBarHidden ? android.graphics.Color.BLACK : android.graphics.Color.TRANSPARENT
-    );
-    int layoutFlags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-      | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-      | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
+    if (immersiveFullscreen) {
+      window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+      window.setStatusBarColor(android.graphics.Color.TRANSPARENT);
+      window.setNavigationBarColor(
+          navigationBarHidden ? android.graphics.Color.BLACK : android.graphics.Color.TRANSPARENT);
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        window.setNavigationBarContrastEnforced(false);
+      }
+    } else {
+      window.clearFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS
+          | WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION);
+    }
+    int layoutFlags = systemBarLayoutFlags();
     if (navigationBarHidden || statusBarHidden) {
       layoutFlags |= View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
     }
@@ -313,11 +360,15 @@ public class UtilsModule extends ReactContextBaseJavaModule {
     Log.i("UtilsModule", "applySystemBarsHidden navigation=" + navigationBarHidden + " status=" + statusBarHidden);
   }
 
+  private static int systemBarLayoutFlags() {
+    return View.SYSTEM_UI_FLAG_LAYOUT_STABLE | (immersiveFullscreen
+        ? View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+        : 0);
+  }
+
   private static void applyToDialogDecorView(View decorView, Activity activity) {
     try {
-      int layoutFlags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-        | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-        | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
+      int layoutFlags = systemBarLayoutFlags();
       if (navigationBarHidden || statusBarHidden) {
         layoutFlags |= View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
       }
@@ -364,6 +415,15 @@ public class UtilsModule extends ReactContextBaseJavaModule {
     if (currentActivity == null) return;
     applySystemBarsHidden(currentActivity);
   }
+  @ReactMethod
+  public void setImmersiveFullscreen(boolean enabled) {
+    immersiveFullscreen = enabled;
+    reactContext.getSharedPreferences(PREF_SYSTEM_BARS, Context.MODE_PRIVATE)
+        .edit().putBoolean(PREF_IMMERSIVE_FULLSCREEN, enabled).apply();
+    Activity activity = reactContext.getCurrentActivity();
+    if (activity != null) applySystemBarsHidden(activity);
+  }
+
   private final ReactApplicationContext reactContext;
 
   @ReactMethod
@@ -397,7 +457,9 @@ public class UtilsModule extends ReactContextBaseJavaModule {
     this.reactContext = reactContext;
     utilsEvent = new UtilsEvent(reactContext);
     instance = this;
+    immersiveFullscreen = isImmersiveFullscreen(reactContext);
     registerScreenBroadcastReceiver();
+    registerDisplayEnvironmentListeners();
   }
 
   @Override
@@ -455,6 +517,106 @@ public class UtilsModule extends ReactContextBaseJavaModule {
     };
 
     reactContext.registerReceiver(screenOnOffReceiver, theFilter);
+  }
+
+  /**
+   * Registers display-environment listeners so the JS side can re-render car mode while the app is
+   * in the foreground: UiMode CAR/NORMAL switches, external or cast displays being added/removed,
+   * and USB detach (the most reliable "projection disconnected" signal on vendor cast stacks).
+   * Every registration is guarded so a broken system service cannot break module init.
+   */
+  private void registerDisplayEnvironmentListeners() {
+    try {
+      IntentFilter configFilter = new IntentFilter(Intent.ACTION_CONFIGURATION_CHANGED);
+      configFilter.addAction("android.app.action.ENTER_CAR_MODE");
+      configFilter.addAction("android.app.action.EXIT_CAR_MODE");
+      configFilter.addAction("android.hardware.usb.action.USB_DEVICE_DETACHED");
+      configFilter.addAction("android.hardware.usb.action.USB_ACCESSORY_DETACHED");
+      configFilter.addAction("android.hardware.usb.action.USB_DEVICE_ATTACHED");
+      configFilter.addAction("android.hardware.usb.action.USB_ACCESSORY_ATTACHED");
+      configFilter.addAction(Intent.ACTION_BATTERY_CHANGED);
+      displayConfigReceiver = new BroadcastReceiver() {
+        private Boolean wasUsbPowered;
+
+        @Override
+        public void onReceive(Context context, Intent intent) {
+          String action = intent == null ? null : intent.getAction();
+          String reason = "configuration_changed";
+          if ("android.app.action.ENTER_CAR_MODE".equals(action)) reason = "enter_car_mode";
+          else if ("android.app.action.EXIT_CAR_MODE".equals(action)) reason = "exit_car_mode";
+          else if ("android.hardware.usb.action.USB_DEVICE_DETACHED".equals(action)
+              || "android.hardware.usb.action.USB_ACCESSORY_DETACHED".equals(action)) {
+            reason = "usb_detached";
+          } else if ("android.hardware.usb.action.USB_DEVICE_ATTACHED".equals(action)
+              || "android.hardware.usb.action.USB_ACCESSORY_ATTACHED".equals(action)) {
+            reason = "usb_attached";
+          } else if (Intent.ACTION_BATTERY_CHANGED.equals(action)) {
+            boolean usbPowered =
+                (intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) & BatteryManager.BATTERY_PLUGGED_USB) != 0;
+            Boolean previous = wasUsbPowered;
+            wasUsbPowered = usbPowered;
+            if (previous == null || previous == usbPowered) return;
+            reason = usbPowered ? "usb_attached" : "usb_detached";
+          }
+          Log.i(TAG_CAR_MODE, "[CarModeCast] signal action=" + action + " reason=" + reason);
+          utilsEvent.sendDisplayEnvironmentChanged(reason);
+        }
+      };
+      reactContext.registerReceiver(displayConfigReceiver, configFilter);
+      Log.i(TAG_CAR_MODE, "[CarModeCast] registered ACTION_CONFIGURATION_CHANGED receiver");
+    } catch (Throwable t) {
+      Log.w(TAG_CAR_MODE, "[CarModeCast] register config receiver failed", t);
+    }
+
+    try {
+      displayManager = (DisplayManager) reactContext.getSystemService(Context.DISPLAY_SERVICE);
+      if (displayManager != null) {
+        displayListener = new DisplayManager.DisplayListener() {
+          @Override
+          public void onDisplayAdded(int displayId) {
+            Log.i(TAG_CAR_MODE, "[CarModeCast] signal display added id=" + displayId);
+            utilsEvent.sendDisplayEnvironmentChanged("display_added");
+          }
+
+          @Override
+          public void onDisplayRemoved(int displayId) {
+            Log.i(TAG_CAR_MODE, "[CarModeCast] signal display removed id=" + displayId);
+            utilsEvent.sendDisplayEnvironmentChanged("display_removed");
+          }
+
+          @Override
+          public void onDisplayChanged(int displayId) {
+            Log.i(TAG_CAR_MODE, "[CarModeCast] signal display changed id=" + displayId);
+            utilsEvent.sendDisplayEnvironmentChanged("display_changed");
+          }
+        };
+        displayManager.registerDisplayListener(displayListener, null);
+        Log.i(TAG_CAR_MODE, "[CarModeCast] registered DisplayListener");
+      }
+    } catch (Throwable t) {
+      Log.w(TAG_CAR_MODE, "[CarModeCast] register DisplayListener failed", t);
+    }
+  }
+
+  /** Unregisters the display listeners when the instance is invalidated to avoid context leaks. */
+  @Override
+  public void invalidate() {
+    try {
+      if (displayConfigReceiver != null) {
+        reactContext.unregisterReceiver(displayConfigReceiver);
+        displayConfigReceiver = null;
+      }
+    } catch (Throwable ignored) {
+    }
+    try {
+      if (displayManager != null && displayListener != null) {
+        displayManager.unregisterDisplayListener(displayListener);
+        displayListener = null;
+        displayManager = null;
+      }
+    } catch (Throwable ignored) {
+    }
+    super.invalidate();
   }
 
   @ReactMethod
@@ -1752,6 +1914,112 @@ public class UtilsModule extends ReactContextBaseJavaModule {
     } else {
       promise.resolve(1); // Configuration.UI_MODE_TYPE_NORMAL
     }
+  }
+
+  /**
+   * Reads the current display environment so JS can decide whether to enter car/landscape mode.
+   *
+   * <p>A normal phone matches none of the conditions. Car projection usually creates a display with
+   * FLAG_PRESENTATION (Miracast / desktop mode / vendor cast) or switches UiMode to CAR/DESK, while
+   * Android Automotive devices carry FEATURE_AUTOMOTIVE.
+   */
+  @ReactMethod
+  public void getDisplayEnvironment(Promise promise) {
+    int uiMode = Configuration.UI_MODE_TYPE_NORMAL;
+    boolean carMode = false;
+    boolean deskMode = false;
+    boolean automotive = false;
+    boolean externalDisplay = false;
+    boolean extraDisplay = false;
+    boolean systemLandscape = false;
+    boolean largeScreen = false;
+    int smallestScreenWidthDp = 0;
+    int widthDp = 0;
+    int heightDp = 0;
+    int displayCount = 0;
+    boolean onExternalDisplay = false;
+
+    try {
+      UiModeManager uiModeManager =
+          (UiModeManager) reactContext.getSystemService(Context.UI_MODE_SERVICE);
+      if (uiModeManager != null) uiMode = uiModeManager.getCurrentModeType();
+      carMode = uiMode == Configuration.UI_MODE_TYPE_CAR;
+      deskMode = uiMode == Configuration.UI_MODE_TYPE_DESK;
+
+      Activity activity = reactContext.getCurrentActivity();
+      Configuration configuration = (activity == null ? reactContext : activity)
+          .getResources().getConfiguration();
+      if (activity != null) {
+        Display display = activity.getWindowManager().getDefaultDisplay();
+        onExternalDisplay = display != null && display.getDisplayId() != Display.DEFAULT_DISPLAY;
+      }
+      int configUiModeType = configuration.uiMode & Configuration.UI_MODE_TYPE_MASK;
+      if (configUiModeType == Configuration.UI_MODE_TYPE_CAR) carMode = true;
+      if (configUiModeType == Configuration.UI_MODE_TYPE_DESK) deskMode = true;
+      systemLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE;
+      smallestScreenWidthDp = configuration.smallestScreenWidthDp;
+      widthDp = configuration.screenWidthDp;
+      heightDp = configuration.screenHeightDp;
+      largeScreen = smallestScreenWidthDp >= 600;
+
+      try {
+        automotive = reactContext.getPackageManager()
+            .hasSystemFeature(PackageManager.FEATURE_AUTOMOTIVE);
+      } catch (Throwable ignored) {
+        automotive = false;
+      }
+
+      DisplayManager dm =
+          (DisplayManager) reactContext.getSystemService(Context.DISPLAY_SERVICE);
+      if (dm != null) {
+        Display[] displays = dm.getDisplays();
+        displayCount = displays.length;
+        for (Display display : displays) {
+          if (display == null || display.getDisplayId() == Display.DEFAULT_DISPLAY) continue;
+          if (!display.isValid()) continue;
+          extraDisplay = true;
+          boolean presentation = (display.getFlags() & Display.FLAG_PRESENTATION) != 0;
+          boolean typeHit = false;
+          try {
+            Object typeValue = Display.class.getMethod("getType").invoke(display);
+            Object externalConst = Display.class.getField("TYPE_EXTERNAL").get(null);
+            Object wifiConst = Display.class.getField("TYPE_WIFI").get(null);
+            if (typeValue instanceof Number && externalConst instanceof Number && wifiConst instanceof Number) {
+              int type = ((Number) typeValue).intValue();
+              typeHit = type == ((Number) externalConst).intValue()
+                  || type == ((Number) wifiConst).intValue();
+            }
+          } catch (Throwable ignore) {
+            typeHit = false;
+          }
+          if (presentation || typeHit) externalDisplay = true;
+        }
+      }
+    } catch (Throwable t) {
+      Log.w("UtilsModule", "getDisplayEnvironment failed", t);
+    }
+
+    WritableMap environment = Arguments.createMap();
+    environment.putInt("uiMode", uiMode);
+    environment.putBoolean("carMode", carMode);
+    environment.putBoolean("deskMode", deskMode);
+    environment.putBoolean("automotive", automotive);
+    environment.putBoolean("externalDisplay", externalDisplay);
+    environment.putBoolean("onExternalDisplay", onExternalDisplay);
+    environment.putBoolean("extraDisplay", extraDisplay);
+    environment.putBoolean("systemLandscape", systemLandscape);
+    environment.putBoolean("largeScreen", largeScreen);
+    environment.putInt("displayCount", displayCount);
+    environment.putInt("smallestScreenWidthDp", smallestScreenWidthDp);
+    environment.putInt("widthDp", widthDp);
+    environment.putInt("heightDp", heightDp);
+    Log.i(TAG_CAR_MODE, "[CarModeCast] env uiMode=" + uiMode
+        + " car=" + carMode + " desk=" + deskMode + " automotive=" + automotive
+        + " externalDisplay=" + externalDisplay + " extraDisplay=" + extraDisplay
+        + " systemLandscape=" + systemLandscape + " largeScreen=" + largeScreen
+        + " displayCount=" + displayCount
+        + " swDp=" + smallestScreenWidthDp + " wDp=" + widthDp + " hDp=" + heightDp);
+    promise.resolve(environment);
   }
 
   @ReactMethod

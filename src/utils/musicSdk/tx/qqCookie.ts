@@ -62,10 +62,15 @@ export const readQQCookie = (raw: string) => {
 
   // The website's login_type=1 denotes QQ, but the CGI value 1 denotes WeChat.
   const wechatKey = /^W_X/i.test(key)
-  const wechat = wechatKey ||
-    /^(?:wx|wechat)$/i.test(get('login_type')) ||
-    (!!wxuin && !/^\d+$/.test(qqid))
-  const kind: QQLoginKind = wechat ? 'wechat' : hasQQWebTokens ? 'qq' : nativeRefreshKey ? 'phone' : 'qq'
+  const wechat =
+    wechatKey || /^(?:wx|wechat)$/i.test(get('login_type')) || (!!wxuin && !/^\d+$/.test(qqid))
+  const kind: QQLoginKind = wechat
+    ? 'wechat'
+    : hasQQWebTokens
+      ? 'qq'
+      : nativeRefreshKey
+        ? 'phone'
+        : 'qq'
   const loginSource = wechat || hasQQWebTokens ? 'web' : nativeRefreshKey ? 'native' : 'unknown'
   const identityConflict =
     (kind !== 'wechat' && !!musicUin && !!qqUin && musicUin !== qqUin) ||
@@ -74,7 +79,8 @@ export const readQQCookie = (raw: string) => {
   const id = kind === 'wechat' ? normalizeQQAccountId(wxuin) || qqid : qqid
   const musicid = /^[a-z0-9_-]+$/i.test(id) && !/^0+$/.test(id) ? id : ''
   const musickey = key
-  const loginType = kind === 'wechat' ? 1 : explicitType ?? (loginSource === 'web' ? 2 : legacyType ?? 2)
+  const loginType =
+    kind === 'wechat' ? 1 : (explicitType ?? (loginSource === 'web' ? 2 : (legacyType ?? 2)))
   return {
     kind,
     loginSource,
@@ -89,6 +95,7 @@ export const readQQCookie = (raw: string) => {
     encryptUin: get('euin'),
     skey: get('p_skey') || get('skey'),
     get,
+    toCookie: () => renderCookie(fields),
   }
 }
 
@@ -105,29 +112,44 @@ const QQ_DAY = 24 * QQ_CHECK_INTERVAL
 export const QQ_RENEW_AGE = 2 * QQ_DAY
 export const QQ_RETRY_BACKOFF = 30 * 60 * 1000
 
-const cookieEpochSeconds = (text: string) => (/^\d+$/.test(text) ? Number(text) : 0)
+export const qqServerEpoch = (text: string) => /^\d{10}$/.test(text) ? Number(text) * 1000 || undefined : undefined
+const keyLifetime = (get: ReturnType<typeof readQQCookie>['get']) => {
+  const text = get('key_expires_in') || get('keyExpiresIn')
+  return /^\d+$/.test(text) ? Number(text) * 1000 : 0
+}
+export const qqExpiryFromLifetime = (created: number, lifetime: number) => {
+  const expires = created + lifetime
+  return created > 0 && lifetime > 0 && Number.isSafeInteger(expires) ? expires : undefined
+}
 
-export const qqRenewalDue = (cookie: string, now: number, lastRenewedAt?: number) => {
-  const { get, webRefresh } = readQQCookie(cookie)
-  const issuedAt = cookieEpochSeconds(get('psrf_musickey_createtime')) * 1000
-  const created = Math.max(
-    issuedAt,
-    lastRenewedAt ?? 0
-  )
-  const lifetime = cookieEpochSeconds(get('key_expires_in') || get('keyExpiresIn'))
-  const expires =
-    cookieEpochSeconds(get('psrf_musickey_expiresat')) * 1000 ||
-    (created && lifetime ? created + lifetime * 1000 : 0)
+export const qqMusicKeyIssuedAt = ({ get }: Pick<ReturnType<typeof readQQCookie>, 'get'>) =>
+  qqServerEpoch(get('psrf_musickey_createtime'))
+
+// Server credential lifetime only; unlike the renewal window, never uses the device clock.
+export const qqMusicKeyExpiry = (credential: Pick<ReturnType<typeof readQQCookie>, 'get'>) => {
+  const explicit = qqServerEpoch(credential.get('psrf_musickey_expiresat'))
+  if (explicit) return explicit
+  const issuedAt = qqMusicKeyIssuedAt(credential)
+  return issuedAt ? qqExpiryFromLifetime(issuedAt, keyLifetime(credential.get)) : undefined
+}
+
+export const qqRenewalDue = (cookie: string, now: number, lastRenewedAt?: number, parsed = readQQCookie(cookie)) => {
+  const { get, webRefresh } = parsed
+  const issuedAt = qqMusicKeyIssuedAt(parsed) ?? 0
+  const created = Math.max(issuedAt, lastRenewedAt ?? 0)
+  // Local renewal timing is only an estimate when the server lifetime is unknown.
+  const expires = qqMusicKeyExpiry(parsed) ?? (!issuedAt ? qqExpiryFromLifetime(created, keyLifetime(get)) : undefined) ?? 0
   if (webRefresh && expires > 0) {
     const validFor = expires - (issuedAt || created)
     // A key issued with a lifetime of one day or less must not be immediately due again.
-    const lead = (issuedAt || created) && validFor > 0 && validFor <= QQ_DAY
-      ? Math.min(QQ_CHECK_INTERVAL, validFor / 5)
-      : QQ_DAY
+    const lead =
+      (issuedAt || created) && validFor > 0 && validFor <= QQ_DAY
+        ? Math.min(QQ_CHECK_INTERVAL, validFor / 5)
+        : QQ_DAY
     return now >= expires - lead
   }
-  if (created && expires > created) {
-    return now >= expires - Math.min(QQ_CHECK_INTERVAL, (expires - created) / 5)
+  if (created && expires > 0) {
+    return now >= expires - Math.min(QQ_CHECK_INTERVAL, Math.max(0, expires - created) / 5)
   }
   return !created || now - created >= (webRefresh ? QQ_RENEW_AGE : QQ_DAY)
 }

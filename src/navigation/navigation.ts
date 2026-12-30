@@ -10,6 +10,7 @@ import {
   COMMENT_SCREEN,
   ARTIST_DETAIL_SCREEN,
   ALBUM_DETAIL_SCREEN,
+  LOCAL_FAVORITES_DETAIL_SCREEN,
   DOWNLOAD_MANAGER_SCREEN,
   THEME_EDITOR_SCREEN,
   PLAY_STATS_SCREEN,
@@ -22,6 +23,7 @@ import commonState from '@/store/common/state'
 import { NAV_SHEAR_NATIVE_IDS, COMPONENT_IDS } from '@/config/constant'
 import { getStatusBarStyle, popTo } from './utils'
 import { windowSizeTools } from '@/utils/windowSizeTools'
+import { applyLandscapeOrientation } from '@/utils/landscape'
 import { type ListInfoItem } from '@/store/songlist/state'
 
 const PUSH_SLOT_TIMEOUT = 1200
@@ -149,11 +151,7 @@ export async function pushHomeScreen() {
   */
 
   const theme = themeState.theme
-  const lockLandscape = settingState.setting['common.lockLandscape']
-  if (lockLandscape) {
-    const { setScreenOrientation } = require('@/utils/nativeModules/utils')
-    setScreenOrientation('landscape')
-  }
+  applyLandscapeOrientation()
 
   return Navigation.setRoot({
     root: {
@@ -178,7 +176,6 @@ export async function pushHomeScreen() {
                   visible: !settingState.setting['common.hideNavigationBar'],
                   backgroundColor: 'transparent',
                 },
-                orientation: lockLandscape ? ['landscape'] : ['portrait', 'landscape'],
                 layout: {
                   componentBackgroundColor: theme['c-root-background'],
                   fitSystemWindows: false,
@@ -241,17 +238,6 @@ export function pushPlayDetailScreen(componentId: string, skipAnimation = false)
   if (playDetailPushLockTimer) clearTimeout(playDetailPushLockTimer)
   playDetailPushLockTimer = setTimeout(releasePlayDetailPushLock, PLAY_DETAIL_PUSH_LOCK_TIMEOUT)
 
-  const lockLandscape = settingState.setting['common.lockLandscape']
-
-  const homeComponentId = commonState.componentIds.find((c) => c.name === COMPONENT_IDS.home)?.id
-  if (homeComponentId) {
-    Navigation.mergeOptions(homeComponentId, {
-      layout: {
-        orientation: lockLandscape ? ['landscape'] : ['portrait', 'landscape'],
-      },
-    })
-  }
-
   requestAnimationFrame(() => {
     const theme = themeState.theme
 
@@ -281,7 +267,6 @@ export function pushPlayDetailScreen(componentId: string, skipAnimation = false)
           layout: {
             componentBackgroundColor: theme['c-content-background'],
             fitSystemWindows: false,
-            orientation: lockLandscape ? ['landscape'] : ['portrait', 'landscape'],
           },
           animations: {
             push: skipAnimation
@@ -769,6 +754,37 @@ export function pushAlbumDetailScreen(componentId: string, albumInfo: any) {
     },
   }).catch((err) => {
     handleGuardedPushError(COMPONENT_IDS.ALBUM_DETAIL_SCREEN)(err)
+    return ''
+  })
+}
+
+export function pushLocalFavoritesScreen(componentId: string) {
+  if (!acquirePushSlot(COMPONENT_IDS.LOCAL_FAVORITES_DETAIL)) return Promise.resolve('')
+  const theme = themeState.theme
+  return Navigation.push(componentId, {
+    component: {
+      name: LOCAL_FAVORITES_DETAIL_SCREEN,
+      options: {
+        topBar: {
+          visible: false,
+          height: 0,
+        },
+        statusBar: {
+          drawBehind: true,
+          visible: !settingState.setting['common.hideStatusBar'],
+          style: getStatusBarStyle(theme.isDark),
+          backgroundColor: 'transparent',
+        },
+        layout: {
+          componentBackgroundColor: theme['c-page-base'],
+          fitSystemWindows: false,
+        },
+        popGesture: true,
+        animations: slideFromRight(),
+      },
+    },
+  }).catch((err) => {
+    handleGuardedPushError(COMPONENT_IDS.LOCAL_FAVORITES_DETAIL)(err)
     return ''
   })
 }

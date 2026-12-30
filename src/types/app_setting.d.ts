@@ -89,6 +89,8 @@ declare global {
       'common.tx_cookie': string
       'common.tx_cookie_source': '' | 'web' | 'native'
       'common.kg_cookie': string
+      'common.customAppIconPath': string
+      'common.customAppIconTransform': string
       'common.xiaomusic_did': string
       'common.xiaomusic_last_url': string
       'common.xiaomusic_last_time': number
@@ -108,12 +110,13 @@ declare global {
       'common.xiaomusic_card_bg_opacity': number
       'common.xiaomi_default_source': 'wy' | 'tx' | 'kg' | 'kw' | 'mg'
 
-      'common.alwaysKeepStatusbarHeight': boolean
-
       'common.lockLandscape': boolean
+
+      'common.autoLandscapeOnCar': boolean
 
       'common.hideNavigationBar': boolean
       'common.hideStatusBar': boolean
+      'common.immersiveFullscreen': boolean
 
       'playStats.minListenSeconds': number
       'playStats.enableOnline': boolean
@@ -162,6 +165,8 @@ declare global {
 
       'theme.bottomPlayerBgRadius': number
 
+      'theme.searchTipOpacity': number
+
       'theme.fontShadow': boolean
 
       'theme.isLandscapeStretch': boolean
@@ -169,6 +174,18 @@ declare global {
       'player.startupAutoPlay': boolean
 
       'player.startupPushPlayDetailScreen': boolean
+
+      'localRec.strength': number
+      'localRec.dailyN': number
+      'localRec.radioN': number
+      'localRec.preferFav': boolean
+      'localRec.favorites': string[]
+      'localRec.dislikes': string[]
+      'localRec.artistWeights': Record<string, number>
+      'localRec.dailyCache': { date: string; ids: string[]; salt: number } | null
+      'localRec.statsOpen': boolean
+      'localRec.statsRange': string
+      'localRec.pageLayout': { order: string[]; sizes: Record<string, number> }
 
       'player.togglePlayMethod':
         | 'listLoop'
@@ -180,7 +197,7 @@ declare global {
 
       'player.playQuality': LX.Quality
       'player.playQualityMode': 'global' | 'platform'
-      'player.playQualityBySource': Partial<Record<LX.OnlineSource, LX.Quality>>
+      'player.playQualityBySource': Partial<Record<LX.OnlineSource | 'qs', LX.Quality>>
       'player.relayEnabled': boolean
       'player.relayBySource': Partial<Record<LX.OnlineSource, LX.OnlineSource | 'none'>>
       'download.quality': LX.Quality
@@ -245,7 +262,6 @@ declare global {
 
       'player.debugLyricOverlay': boolean
       'debug.showRelaySetting': boolean
-      'debug.showPlaybackIdentity': boolean
       'debug.showCkRefresh': boolean
 
       'debug.showLiquidGlass': boolean
@@ -392,11 +408,14 @@ declare global {
       'sync.webdav.lastAutoSyncWeek': string
       'sync.webdav.syncLists': boolean
       'sync.webdav.syncPlayStats': boolean
-      'sync.webdav.syncDownloadTasks': boolean
       'sync.webdav.syncSettings': boolean
+      'sync.webdav.syncUserApis': boolean
       'sync.webdav.syncThemes': boolean
       'sync.webdav.syncImages': boolean
       'sync.webdav.syncCookies': boolean
+      'sync.webdav.ignoredSettings': string[]
+      'sync.webdav.ignoredSettingRevisions': Record<string, number>
+      'sync.webdav.cookieIntents': Record<string, import('@/core/sync/webdavCookieIntent').WebDAVCookieIntent>
       'sync.webdav.url': string
       'sync.webdav.username': string
       'sync.webdav.password': string

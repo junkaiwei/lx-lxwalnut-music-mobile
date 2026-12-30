@@ -1,8 +1,10 @@
 import React, {
+  createContext,
   forwardRef,
   useCallback,
   useEffect,
   useImperativeHandle,
+  useMemo,
   useRef,
   useState,
 } from 'react'
@@ -25,6 +27,7 @@ import Animated, {
   useAnimatedStyle,
   useSharedValue,
   withTiming,
+  type SharedValue,
 } from 'react-native-reanimated'
 import { useKeyboard, useWindowSize } from '@/utils/hooks'
 import useBottomInset from '@/hooks/useBottomInset'
@@ -33,9 +36,18 @@ import { setSystemBarsVisibility } from '@/utils/nativeModules/utils'
 import { setSlideUpPanelTransitioning } from './slideUpPanelTransition'
 import { createOverlayKey, useOverlayHost } from './OverlayHost'
 
+export const PANEL_BACKDROP_COLOR = 'rgba(0,0,0,0.5)'
+
 export interface AnimatedSlideUpPanelType {
   setVisible: (visible: boolean) => void
 }
+
+export interface PanelDragApi {
+  dragY: SharedValue<number>
+  onDragEnd: (dy: number) => void
+}
+
+export const PanelDragContext = createContext<PanelDragApi | null>(null)
 
 interface Props {
   children: React.ReactNode
@@ -44,6 +56,7 @@ interface Props {
   height?: number
   inline?: boolean
   showBackdrop?: boolean
+  backdropColor?: string
   keyboardAware?: boolean
   keepMounted?: boolean
 }
@@ -63,6 +76,7 @@ const AnimatedSlideUpPanel = forwardRef<AnimatedSlideUpPanelType, Props>(
       height,
       inline = false,
       showBackdrop = true,
+      backdropColor = PANEL_BACKDROP_COLOR,
       keyboardAware = false,
       keepMounted = false,
     },
@@ -75,6 +89,7 @@ const AnimatedSlideUpPanel = forwardRef<AnimatedSlideUpPanelType, Props>(
     const keyboardOffset = keyboardAware && keyboardShown ? keyboardHeight : 0
     const [isVisible, setIsVisible] = useState(false)
     const hideNavigationBar = useSettingValue('common.hideNavigationBar')
+    const immersiveFullscreen = useSettingValue('common.immersiveFullscreen') ?? true
     const hideStatusBar = useSettingValue('common.hideStatusBar')
 
     const hiddenOffset = Math.max(
@@ -85,6 +100,8 @@ const AnimatedSlideUpPanel = forwardRef<AnimatedSlideUpPanelType, Props>(
     )
 
     const offset = useSharedValue(hiddenOffset)
+    const dragY = useSharedValue(0)
+    const panelHeightRef = useRef(0)
     const openedRef = useRef(false)
     const tokenRef = useRef(0)
     const pendingOpenRef = useRef(false)
@@ -116,8 +133,9 @@ const AnimatedSlideUpPanel = forwardRef<AnimatedSlideUpPanelType, Props>(
     const finishHide = useCallback(() => {
       setSlideUpPanelTransitioning(false)
       setIsVisible(false)
+      dragY.value = 0
       onHide?.()
-    }, [onHide])
+    }, [onHide, dragY])
 
     const startOpenAnimation = useCallback(() => {
       pendingOpenRef.current = false
@@ -146,6 +164,7 @@ const AnimatedSlideUpPanel = forwardRef<AnimatedSlideUpPanelType, Props>(
       openedRef.current = true
       tokenRef.current += 1
       cancelAnimation(offset)
+      dragY.value = 0
       setSlideUpPanelTransitioning(true)
       setSystemBarsVisibility(hideNavigationBar, hideStatusBar)
       offset.value = hiddenOffset
@@ -249,6 +268,7 @@ const AnimatedSlideUpPanel = forwardRef<AnimatedSlideUpPanelType, Props>(
     const handlePanelLayout = useCallback(
       (event: LayoutChangeEvent) => {
         laidOutRef.current = true
+        panelHeightRef.current = event.nativeEvent.layout.height
         onHeightChange?.(event.nativeEvent.layout.height)
         if (!pendingOpenRef.current) return
         let frames = PREHEAT_FRAMES
@@ -266,13 +286,34 @@ const AnimatedSlideUpPanel = forwardRef<AnimatedSlideUpPanelType, Props>(
       [onHeightChange, startOpenAnimation]
     )
 
+    const onDragEnd = useCallback(
+      (dy: number) => {
+        const measured = height != null && height > 0 ? height : panelHeightRef.current
+        const base = measured > 0 ? measured : windowHeight * 0.5
+        if (dy >= Math.max(80, base * 0.25)) {
+          hide()
+          return
+        }
+        dragY.value = withTiming(0, {
+          duration: 200,
+          easing: RNEasing.out(RNEasing.cubic),
+          reduceMotion: ReduceMotion.System,
+        })
+      },
+      [dragY, height, hide, windowHeight]
+    )
+
+    const dragApi = useMemo<PanelDragApi>(() => ({ dragY, onDragEnd }), [dragY, onDragEnd])
+
     const panelAnimatedStyle = useAnimatedStyle(
-      () => ({ transform: [{ translateY: offset.value }] }),
+      () => ({ transform: [{ translateY: offset.value + dragY.value }] }),
       []
     )
     const backdropAnimatedStyle = useAnimatedStyle(
       () => ({
-        opacity: interpolate(offset.value, [0, hiddenOffset], [1, 0], Extrapolation.CLAMP) * 0.5,
+        opacity:
+          interpolate(offset.value + dragY.value, [0, hiddenOffset], [1, 0], Extrapolation.CLAMP) *
+          0.5,
       }),
       [hiddenOffset]
     )
@@ -300,6 +341,9 @@ const AnimatedSlideUpPanel = forwardRef<AnimatedSlideUpPanelType, Props>(
                 style={[
                   StyleSheet.absoluteFill,
                   showBackdrop && styles.backdrop,
+                  showBackdrop && backdropColor !== 'transparent'
+                    ? { backgroundColor: backdropColor }
+                    : null,
                   showBackdrop && backdropAnimatedStyle,
                 ]}
               />
@@ -317,7 +361,7 @@ const AnimatedSlideUpPanel = forwardRef<AnimatedSlideUpPanelType, Props>(
               panelAnimatedStyle,
             ]}
           >
-            {children}
+            <PanelDragContext.Provider value={dragApi}>{children}</PanelDragContext.Provider>
           </Animated.View>
         </View>
       ) : null
@@ -343,8 +387,8 @@ const AnimatedSlideUpPanel = forwardRef<AnimatedSlideUpPanelType, Props>(
         animationType="none"
         hardwareAccelerated
         onRequestClose={hide}
-        statusBarTranslucent
-        navigationBarTranslucent
+        statusBarTranslucent={immersiveFullscreen}
+        navigationBarTranslucent={immersiveFullscreen}
         transparent
         visible
       >

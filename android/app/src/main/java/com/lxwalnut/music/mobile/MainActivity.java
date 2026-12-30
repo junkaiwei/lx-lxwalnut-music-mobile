@@ -10,18 +10,16 @@ import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Icon;
 import android.os.Build;
 import android.os.Bundle;
-import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
 
-import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
-import androidx.core.view.WindowInsetsCompat;
 
 import com.facebook.react.bridge.Arguments;
 import com.facebook.react.bridge.WritableMap;
 import com.facebook.react.modules.core.DeviceEventManagerModule;
 import com.reactnativenavigation.NavigationActivity;
+import com.lxwalnut.music.mobile.utils.UtilsModule;
 
 import java.util.Arrays;
 
@@ -48,6 +46,7 @@ public class MainActivity extends NavigationActivity {
     protected void onResume() {
         super.onResume();
         android.util.Log.i("LX_LIFECYCLE", "MainActivity onResume task=" + getTaskId());
+        emitDisplayEnvironmentResume();
     }
 
     @Override
@@ -85,23 +84,32 @@ public class MainActivity extends NavigationActivity {
         super.onNewIntent(intent);
         setIntent(intent);
         forwardIntentToReactNative(intent);
+        emitDisplayEnvironmentResume();
+    }
+
+    private void emitDisplayEnvironmentResume() {
+        try {
+            MainApplication app = (MainApplication) getApplication();
+            com.facebook.react.bridge.ReactContext context = app.getReactNativeHost()
+                .getReactInstanceManager().getCurrentReactContext();
+            if (context == null) return;
+            WritableMap params = Arguments.createMap();
+            params.putString("reason", "activity_resume");
+            params.putDouble("timestamp", System.currentTimeMillis());
+            context.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter.class)
+                .emit("display-environment-changed", params);
+        } catch (RuntimeException e) {
+            android.util.Log.w("LX_LIFECYCLE", "Unable to notify display resume", e);
+        }
     }
 
     private void setupEdgeToEdge() {
         Window window = getWindow();
         String tag = "LX_CUTOUT";
 
-        // Allow content to extend into cutout area (notch) on short edges
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            WindowManager.LayoutParams lp = window.getAttributes();
-            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
-            window.setAttributes(lp);
-            android.util.Log.i(tag, "CutoutMode set to SHORT_EDGES (API " + Build.VERSION.SDK_INT + ")");
-        }
-
-        // Enable edge-to-edge: content draws behind system bars
-        WindowCompat.setDecorFitsSystemWindows(window, false);
-        android.util.Log.i(tag, "setDecorFitsSystemWindows(false)");
+        boolean immersiveFullscreen = UtilsModule.isImmersiveFullscreen(this);
+        UtilsModule.configureSystemBarInsets(window, immersiveFullscreen);
+        if (!immersiveFullscreen) return;
 
         // Keep the gesture navigation area transparent so only the system pill is visible.
         window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
@@ -144,18 +152,6 @@ public class MainActivity extends NavigationActivity {
             }
         }
 
-        // Intercept window insets on the content frame to prevent react-native-navigation
-        // ComponentLayout (extends CoordinatorLayout) from adding padding for cutout/system bars
-        View contentView = window.findViewById(android.R.id.content);
-        if (contentView != null) {
-            ViewCompat.setOnApplyWindowInsetsListener(contentView, (v, insets) -> {
-                android.util.Log.i(tag, "ContentFrame onApplyWindowInsets - consumed");
-                // Don't apply padding, just consume insets
-                // This prevents ComponentLayout from reading insets and adding padding
-                return WindowInsetsCompat.CONSUMED;
-            });
-            android.util.Log.i(tag, "Insets listener set on contentFrame");
-        }
     }
 
     @SuppressWarnings("deprecation")
